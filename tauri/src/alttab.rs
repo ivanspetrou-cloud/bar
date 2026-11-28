@@ -74,7 +74,7 @@ unsafe fn rehook(hook: &mut Option<HHOOK>) -> bool {
 fn open_now() -> bool {
     if OPEN.load(Ordering::Relaxed) && !key_down(VK_MENU) {
         OPEN.store(false, Ordering::Relaxed);
-        if !IS_HELPER.load(Ordering::Relaxed) { send(Ev::Cancel); }
+        send(Ev::Cancel); // в помощнике — сообщением основному Bar: переключатель на экране закроет он
         ctx::log("Alt+Tab: переключатель «завис» открытым (отпускание Alt не дошло) — сброшен");
     }
     OPEN.load(Ordering::Relaxed)

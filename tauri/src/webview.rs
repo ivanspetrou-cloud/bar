@@ -18,6 +18,11 @@ pub static USE_ARGS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBo
 pub fn args() -> &'static str { if USE_ARGS.load(std::sync::atomic::Ordering::Relaxed) { ARGS } else { DEFAULT_ARGS } }
 
 pub fn attach(w: &WebviewWindow) {
+    // «не полноэкранное окно» для Windows: окна Bar во весь монитор (переключатель Alt+Tab, нотч, док) иначе считаются
+    // полноэкранной программой — и Windows при каждом их показе и скрытии снова показывает свою панель задач на всех мониторах
+    if let Ok(h) = w.hwnd() { unsafe {
+        let _ = windows::Win32::UI::WindowsAndMessaging::SetPropW(windows::Win32::Foundation::HWND(h.0 as *mut _), windows::core::w!("NonRudeHWND"), Some(windows::Win32::Foundation::HANDLE(1 as *mut _)));
+    } }
     let label = w.label().to_string();
     let _ = w.with_webview(move |pw| unsafe {
         let Ok(core) = pw.controller().CoreWebView2() else { return };
