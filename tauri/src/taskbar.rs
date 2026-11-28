@@ -22,6 +22,9 @@ struct Dock { label: String, hwnd: isize, mon: Monitor, id: String, zoom: f64, z
 #[derive(Default)]
 struct St { on: bool, docks: Vec<Dock>, list: Value, thumbs: HashMap<i64, String>, last_fg: i64, mm: HashMap<String, f64>, gen: u64 }
 static S: Mutex<Option<St>> = Mutex::new(None);
+/// таскбар Bar включён — отдельно от S: проверка «панель Windows вылезла» не должна ждать блокировку S
+static ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+fn on() -> bool { ON.load(std::sync::atomic::Ordering::Relaxed) }
 fn with<R>(f: impl FnOnce(&mut St) -> R) -> R { f(S.lock().unwrap().get_or_insert_with(St::default)) }
 
 /// событие во все доки (на всех мониторах)
@@ -83,15 +86,16 @@ fn place(d: &Dock) {
     let k = d.mon.scale_factor();
     let h = (WIN_H * k).round() as i32;
     let (x, y, mw, mh) = (d.mon.position().x, d.mon.position().y, d.mon.size().width as i32, d.mon.size().height as i32);
-    unsafe { let _ = SetWindowPos(hw(d), None, x, y + mh - h, mw, h, SWP_NOZORDER | SWP_NOACTIVATE); }
+    unsafe { let _ = SetWindowPos(hw(d), None, x, y + mh - h, mw, h, SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS); }
 }
 // прозрачность для мыши: то же, что делает Tauri (WS_EX_TRANSPARENT + WS_EX_LAYERED), только сразу
-fn set_click(d: &Dock, on: bool) {
+fn set_click_hwnd(h: isize, on: bool) {
+    let h = HWND(h as *mut _);
     unsafe {
-        let ex = GetWindowLongPtrW(hw(d), GWL_EXSTYLE);
+        let ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
         let t = (WS_EX_TRANSPARENT.0 | WS_EX_LAYERED.0) as isize; // оба флага, как set_ignore_cursor_events у Tauri: «многослойное» окно без прозрачности ловит мышь только местами
         let nx = if on { ex & !t } else { ex | t };
-        if nx != ex { SetWindowLongPtrW(hw(d), GWL_EXSTYLE, nx); }
+        if nx != ex { SetWindowLongPtrW(h, GWL_EXSTYLE, nx); }
     }
 }
 fn reserve(d: &mut Dock, on: bool) {
@@ -115,14 +119,14 @@ fn visible_sync(d: &mut Dock) {
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(450));
             with(|s| if let Some(d) = s.docks.iter_mut().find(|d| d.label == label) {
-                if d.hiding { unsafe { let _ = ShowWindow(hw(d), SW_HIDE); } d.visible = false; d.hiding = false; }
+                if d.hiding { unsafe { let _ = ShowWindowAsync(hw(d), SW_HIDE); } d.visible = false; d.hiding = false; }
             });
         });
     } else if !hide && d.hiding {
         d.hiding = false; // передумали прятать (мышь у края) — окно ещё видно, просто вернуть док
         ctx::emit_to(&d.label, "tb-away", json!(false));
     } else if !hide && !d.visible {
-        unsafe { let _ = ShowWindow(hw(d), SW_SHOWNOACTIVATE); }
+        unsafe { let _ = ShowWindowAsync(hw(d), SW_SHOWNOACTIVATE); }
         d.visible = true;
         ctx::emit_to(&d.label, "tb-away", json!(false)); // страница уже в положении «внизу» — док выезжает
     }
@@ -240,12 +244,14 @@ fn sync_displays() {
 
 pub fn enable() {
     with(|s| s.on = true);
+    ON.store(true, std::sync::atomic::Ordering::Relaxed);
     if with(|s| s.mm.is_empty()) { load_mm(); }
     sync_displays();
     hide_win_taskbar();
     refresh();
 }
 pub fn disable() {
+    ON.store(false, std::sync::atomic::Ordering::Relaxed);
     let labels = with(|s| { s.on = false; s.thumbs.clear(); for d in s.docks.iter_mut() { reserve(d, false); } let l: Vec<String> = s.docks.iter().map(|d| d.label.clone()).collect(); s.docks.clear(); l });
     for l in labels { if let Some(w) = ctx::app().get_webview_window(&l) { let _ = w.destroy(); } }
     restore_win_taskbar();
@@ -260,9 +266,10 @@ pub fn start() {
     tray_sync();
     crate::trayhost::start_shellhook();
     // панель задач Windows вылезла (скриншот, клавиша Win) — убрать сразу, а не через 10 с
+    // (сразу ловит сторож по событию показа окна; этот опрос — запасной)
     std::thread::spawn(|| loop {
         std::thread::sleep(Duration::from_millis(200));
-        if with(|s| s.on) && bar_agent::win::tb_visible() { bar_agent::win::tb_hide(true); }
+        if on() && bar_agent::win::tb_visible() { bar_agent::win::tb_hide(true); note_shown("опрос"); }
     });
     std::thread::spawn(|| { let mut n = 0u64; loop {
         std::thread::sleep(Duration::from_secs(1)); n += 1;
@@ -305,6 +312,7 @@ fn cursor_tick() {
     let peek_ms = cfg()["gamePeek"].as_f64().unwrap_or(500.0);
     let hide_mode = cfg()["mode"] == "hide";
     let mut ev: Vec<(String, &str, Value)> = Vec::new();
+    let mut clicks: Vec<(isize, bool)> = Vec::new();
     with(|s| for d in s.docks.iter_mut() {
         let (mx, my, mw, mh) = (d.mon.position().x, d.mon.position().y, d.mon.size().width as i32, d.mon.size().height as i32);
         let k = d.mon.scale_factor();
@@ -334,11 +342,31 @@ fn cursor_tick() {
         let want = in_zone;
         if want != d.clickable {
             d.clickable = want;
-            set_click(d, want);
+            clicks.push((d.hwnd, want));
         }
         if in_zone != d.hover { d.hover = in_zone; ev.push((d.label.clone(), "tb-hover", json!(in_zone))); }
     });
+    // стиль окна — после блокировки: SetWindowLongPtr ждёт поток окна, и пока он занят, всё остальное ждало бы S
+    for (h, c) in clicks { set_click_hwnd(h, c); }
     for (l, ch, v) in ev { ctx::emit_to(&l, ch, v); }
+}
+
+/// Сторож (событие показа окна) или опрос заметили панель задач Windows, пока работает таскбар Bar, — спрятать сразу
+pub fn win_taskbar_shown(h: HWND, class: &str) {
+    if !on() { return; }
+    unsafe { let _ = ShowWindow(h, SW_HIDE); }
+    note_shown(if class == "Shell_TrayWnd" { "основной монитор" } else { "другой монитор" });
+}
+/// в журнал — почему вылезла панель Windows (не чаще раза в 10 с): по нему видно, что её показывает
+fn note_shown(src: &str) {
+    static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    if !crate::guard::every(&LAST, 10_000) { return; }
+    N.store(0, std::sync::atomic::Ordering::Relaxed);
+    let (fg, _) = crate::guard::foreground();
+    let (cx, cy) = crate::notch::cursor();
+    ctx::log(&format!("док: Windows показала свою панель задач ({src}, раз за 10 с: {n}) — спрятана; окно впереди: {fg}, курсор {cx},{cy}"));
 }
 
 pub fn handle(label: &str, ch: &str, a: &[Value]) -> Value {

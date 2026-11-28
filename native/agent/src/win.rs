@@ -69,7 +69,10 @@ fn task_like(h: HWND) -> bool {
         true
     }
 }
-fn key(vk: u8, up: bool) { unsafe { keybd_event(vk, 0, if up { KEYEVENTF_KEYUP } else { KEYBD_EVENT_FLAGS(0) }, 0) } }
+/// метка нажатий, которые посылает сам Bar: перехватчик Alt+Tab пропускает только их, а не любые программные
+/// (Alt+Tab от макроса мыши, Steam Input, переназначения клавиш — тоже программные, и раньше на них открывался Alt+Tab Windows)
+pub const KEY_TAG: usize = 0x4241_5221;
+fn key(vk: u8, up: bool) { unsafe { keybd_event(vk, 0, if up { KEYEVENTF_KEYUP } else { KEYBD_EVENT_FLAGS(0) }, KEY_TAG) } }
 
 pub struct Win { last_fg: HWND, bar_pid: u32, me: u32, hidden: HashMap<u32, Vec<i64>> }
 impl Win {
@@ -247,7 +250,7 @@ pub fn start_menu() { key(0x5B, false); key(0x5B, true); }
 // медиа-клавиша (173 — звук вкл/выкл, 174/175 — тише/громче, 176 — следующий, 177 — предыдущий, 179 — пауза/играть)
 pub fn media_key(vk: u8) {
     if !(173..=179).contains(&vk) { return; }
-    unsafe { keybd_event(vk, 0, KEYEVENTF_EXTENDEDKEY, 0); keybd_event(vk, 0, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP, 0); }
+    unsafe { keybd_event(vk, 0, KEYEVENTF_EXTENDEDKEY, KEY_TAG); keybd_event(vk, 0, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP, KEY_TAG); }
 }
 pub fn show_desktop() { key(0x5B, false); key(0x44, false); key(0x44, true); key(0x5B, true); }
 
@@ -276,7 +279,21 @@ pub fn tb_set_autohide(on: bool) {
     unsafe { SHAppBarMessage(10 /* ABM_SETSTATE */, &mut d) };
 }
 /// панель задач Windows сейчас видна (её показывает сама Windows: Win+Shift+S, «Ножницы», клавиша Win)
-pub fn tb_visible() -> bool { let t = HWND(explorer_tray() as *mut _); !t.is_invalid() && unsafe { IsWindowVisible(t) }.as_bool() }
+/// и на других мониторах (Shell_SecondaryTrayWnd): раньше проверялась только основная, и на втором мониторе панель Windows висела до 10 с
+pub fn tb_visible() -> bool {
+    let t = HWND(explorer_tray() as *mut _);
+    if !t.is_invalid() && unsafe { IsWindowVisible(t) }.as_bool() { return true; }
+    let second = wide("Shell_SecondaryTrayWnd");
+    let mut s = HWND::default();
+    unsafe {
+        while let Ok(x) = FindWindowExW(None, Some(s), PCWSTR(second.as_ptr()), PCWSTR::null()) {
+            if x.is_invalid() { break; }
+            if IsWindowVisible(x).as_bool() { return true; }
+            s = x;
+        }
+    }
+    false
+}
 // спрятать / показать панель задач целиком (основную и на других мониторах), пока работает таскбар Bar
 pub fn tb_hide(hide: bool) -> i32 {
     let cmd = if hide { SW_HIDE } else { SW_SHOW };

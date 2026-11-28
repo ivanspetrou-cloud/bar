@@ -12,6 +12,7 @@ mod crypto;
 mod ctx;
 mod dwmthumb;
 mod game;
+mod guard;
 mod migrate;
 mod music;
 mod notch;
@@ -243,6 +244,7 @@ fn main() {
             taskbar::start();
             ctx::log(&format!("Bar {} запущен", h.package_info().version));
             alttab::start(&h);
+            guard::start();
             updater::start();
             // события окон Windows: таскбар (список окон) и нотч (развёрнутое окно → полоска)
             std::thread::spawn(|| {

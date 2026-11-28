@@ -55,6 +55,57 @@ const WM_AT_ALLOW: u32 = WM_APP + 10;  // Bar → помощник: перехв
 const WM_AT_FOCUS: u32 = WM_APP + 11;  // Bar → помощник: вывести окно вперёд (у помощника есть права и над окнами администратора)
 const WM_AT_QUIT: u32 = WM_APP + 12;   // Bar → помощник: закрыться
 const WM_AT_CLOSED: u32 = WM_APP + 13; // Bar → помощник: переключатель закрыт (выбрали мышью)
+const WM_AT_REHOOK: u32 = WM_APP + 14; // Bar → помощник / своему потоку перехватчика: поставить перехватчик заново
+/// поток перехватчика клавиш в этом процессе — ему шлём WM_AT_REHOOK
+static HOOK_TID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Перехватчик клавиш (WH_KEYBOARD_LL) — заново, сначала новый, потом снять старый (без «дыры», когда нет ни одного).
+/// Windows молча снимает перехватчик, если он хоть раз не ответил вовремя (ПК подвис, игра грузится, Bar выгружен из памяти),
+/// и тогда Alt+Tab открывает Windows — пока перехватчик не поставят снова.
+unsafe fn rehook(hook: &mut Option<HHOOK>) -> bool {
+    let inst = GetModuleHandleW(None).unwrap_or_default();
+    match SetWindowsHookExW(WH_KEYBOARD_LL, Some(kb), Some(inst.into()), 0) {
+        Ok(n) => { if let Some(o) = hook.replace(n) { let _ = UnhookWindowsHookEx(o); } true }
+        Err(e) => { if hook.is_none() { ctx::log(&format!("Alt+Tab: перехватчик клавиш не установился: {e}")); } false }
+    }
+}
+/// переключатель открыт? Если Alt уже не зажат — значит, отпускание Alt не дошло (перехватчик сняли, пока он был открыт):
+/// сбросить, иначе перехватчик больше никогда не ставился бы заново и Alt+Tab Bar не работал до перезапуска
+fn open_now() -> bool {
+    if OPEN.load(Ordering::Relaxed) && !key_down(VK_MENU) {
+        OPEN.store(false, Ordering::Relaxed);
+        if !IS_HELPER.load(Ordering::Relaxed) { send(Ev::Cancel); }
+        ctx::log("Alt+Tab: переключатель «завис» открытым (отпускание Alt не дошло) — сброшен");
+    }
+    OPEN.load(Ordering::Relaxed)
+}
+/// поток перехватчика: повыше приоритет — чтобы отвечать Windows вовремя даже под нагрузкой (игра, загрузка)
+fn hook_thread_priority() {
+    use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL};
+    unsafe { let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL); }
+}
+
+/// Сторож заметил Alt+Tab Windows — значит, Bar его не перехватил. Пишем причину и чиним, что можно, сразу
+pub fn windows_switcher() {
+    static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    if IS_HELPER.load(Ordering::Relaxed) || !crate::guard::every(&LAST, 1000) { return; }
+    let c = cfg();
+    if c["on"] == false { return; }
+    let (fg, elevated) = crate::guard::foreground();
+    let why = if !READY.load(Ordering::Relaxed) {
+        "страница переключателя Bar ещё не загрузилась".to_string()
+    } else if let Some(h) = helper_hwnd() {
+        unsafe { let _ = PostMessageW(Some(h), WM_AT_REHOOK, WPARAM(0), LPARAM(0)); }
+        "не сработал перехватчик помощника с правами администратора — поставлен заново".to_string()
+    } else if elevated {
+        format!("окно впереди запущено с правами администратора, а помощника нет (галочка «Окна администратора»={})", c["admin"] == true)
+    } else {
+        let tid = HOOK_TID.load(Ordering::Relaxed);
+        if tid != 0 { unsafe { let _ = windows::Win32::UI::WindowsAndMessaging::PostThreadMessageW(tid, WM_AT_REHOOK, WPARAM(0), LPARAM(0)); } }
+        "не сработал перехватчик клавиш (Windows снимает его, если Bar хоть раз не ответил вовремя) — поставлен заново".to_string()
+    };
+    ctx::log(&format!("Alt+Tab Windows открылся вместо Bar: {why}; окно впереди: {fg}"));
+}
 fn send(e: Ev) {
     if IS_HELPER.load(Ordering::Relaxed) {
         let (code, v) = match e { Ev::Open(d) => (0, d), Ev::Move(d) => (1, d), Ev::Up => (2, 0), Ev::Down => (3, 0), Ev::Commit => (4, 0), Ev::Cancel => (5, 0) };
@@ -71,7 +122,8 @@ unsafe extern "system" fn kb(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 && !(HELPER_ON.load(Ordering::Relaxed) && !IS_HELPER.load(Ordering::Relaxed)) {
         let k = &*(lp.0 as *const KBDLLHOOKSTRUCT);
         let up = matches!(wp.0 as u32, WM_KEYUP | WM_SYSKEYUP);
-        let injected = k.flags.0 & LLKHF_INJECTED.0 != 0;
+        // свои нажатия Bar (метка KEY_TAG) пропускаем; чужие программные — как обычные
+        let injected = k.flags.0 & LLKHF_INJECTED.0 != 0 && k.dwExtraInfo == bar_agent::win::KEY_TAG;
         let vk = VIRTUAL_KEY(k.vkCode as u16);
         if !injected {
             if OPEN.load(Ordering::Relaxed) {
@@ -91,7 +143,7 @@ unsafe extern "system" fn kb(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             } else if vk == VK_TAB && !up && k.flags.0 & LLKHF_ALTDOWN.0 != 0 && !key_down(VK_CONTROL) && !key_down(VK_LWIN) && !key_down(VK_RWIN) && enabled() {
                 OPEN.store(true, Ordering::Relaxed);
                 // «пустая» клавиша, пока Alt зажат: окно впереди не уйдёт в режим меню, когда Alt отпустят
-                keybd_event(0x88, 0, KEYBD_EVENT_FLAGS(0), 0); keybd_event(0x88, 0, KEYEVENTF_KEYUP, 0);
+                keybd_event(0x88, 0, KEYBD_EVENT_FLAGS(0), bar_agent::win::KEY_TAG); keybd_event(0x88, 0, KEYEVENTF_KEYUP, bar_agent::win::KEY_TAG);
                 send(Ev::Open(if key_down(VK_SHIFT) { -1 } else { 1 }));
                 return LRESULT(1);
             }
@@ -201,24 +253,27 @@ pub fn start(app: &tauri::AppHandle) {
         if h.is_some() != HELPER_ON.load(Ordering::Relaxed) { ctx::log(if h.is_some() { "Alt+Tab: помощник с правами администратора работает" } else { "Alt+Tab: помощник с правами администратора закрылся" }); }
         HELPER_ON.store(h.is_some(), Ordering::Relaxed);
         if h.is_none() && allow { note_elevated_foreground(); }
+        // помощник закрылся (упал, его закрыли) при включённых «Окнах администратора» — запустить снова (не чаще раза в 20 с)
+        if h.is_none() && cfg()["admin"] == true && !CREATING.load(Ordering::Relaxed) {
+            static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            if crate::guard::every(&LAST, 20_000) { std::thread::spawn(run_helper_task); }
+        }
         if let Some(h) = h { unsafe { let _ = PostMessageW(Some(h), WM_AT_ALLOW, WPARAM(allow as usize), LPARAM(0)); } }
         std::thread::sleep(Duration::from_millis(200));
     });
     start_sink();
-    if cfg()["admin"] == true { std::thread::spawn(|| run_helper_task()); }
+    // помощника запускает цикл выше (и снова — если он закрылся)
     std::thread::spawn(|| unsafe {
-        let inst = GetModuleHandleW(None).unwrap_or_default();
-        let mut hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(kb), Some(inst.into()), 0).ok();
-        if hook.is_none() { ctx::log(&format!("Alt+Tab: перехватчик клавиш не установился: {}", windows::core::Error::from_thread())); }
-        // раз в 30 с — заново: если Windows сняла перехватчик (например, ПК подвис), он вернётся сам
-        let _ = SetTimer(None, 0, 30_000, None);
+        hook_thread_priority();
+        HOOK_TID.store(windows::Win32::System::Threading::GetCurrentThreadId(), Ordering::Relaxed);
+        let mut hook = None;
+        rehook(&mut hook);
+        // раз в 10 с — заново: если Windows молча сняла перехватчик, он вернётся сам; сторож заметит Alt+Tab Windows — сразу
+        let _ = SetTimer(None, 0, 10_000, None);
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
-            if msg.message == WM_TIMER && msg.hwnd.is_invalid() {
-                if !OPEN.load(Ordering::Relaxed) {
-                    if let Some(h) = hook.take() { let _ = UnhookWindowsHookEx(h); }
-                    hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(kb), Some(inst.into()), 0).ok();
-                }
+            if (msg.message == WM_TIMER || msg.message == WM_AT_REHOOK) && msg.hwnd.is_invalid() {
+                if !open_now() { rehook(&mut hook); }
                 continue;
             }
             let _ = TranslateMessage(&msg); DispatchMessageW(&msg);
@@ -239,7 +294,7 @@ pub fn handle(ch: &str, a: &[Value]) -> Value {
             // окна администратора: включили — один раз создать задачу (Windows спросит разрешение) и запустить помощника
             if now["admin"] != before["admin"] {
                 if now["admin"] == true {
-                    std::thread::spawn(|| { if create_helper_task() { run_helper_task(); } else { let mut c = cfg(); c["admin"] = json!(false); ctx::sh().settings.put("alttab", c); } });
+                    std::thread::spawn(|| { CREATING.store(true, Ordering::Relaxed); if create_helper_task() { run_helper_task(); } else { let mut c = cfg(); c["admin"] = json!(false); ctx::sh().settings.put("alttab", c); } CREATING.store(false, Ordering::Relaxed); });
                 } else if let Some(h) = helper_hwnd() { unsafe { let _ = PostMessageW(Some(h), WM_AT_QUIT, WPARAM(0), LPARAM(0)); } }
             }
             cfg()
@@ -314,6 +369,8 @@ fn start_sink() {
 
 // ---------- задача Планировщика: помощник с правами администратора без запроса при каждом запуске ----------
 const TASK: &str = "Bar Alt+Tab";
+/// задачу помощника сейчас создают (Windows спрашивает разрешение) — не пытаться запустить её раньше
+static CREATING: AtomicBool = AtomicBool::new(false);
 /// создать задачу — Windows один раз спросит разрешение (UAC). true — создана
 fn create_helper_task() -> bool {
     use windows::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject};
@@ -355,28 +412,13 @@ pub fn quit_helper() {
 /// окно на переднем плане запущено с правами администратора, а помощника нет — Alt+Tab Bar над ним не сработает.
 /// В журнал один раз на программу: так видно, почему у кого-то в игре открывается Alt+Tab Windows
 fn note_elevated_foreground() {
-    use windows::Win32::Foundation::CloseHandle;
-    use windows::Win32::System::Threading::*;
     static SEEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
-    unsafe {
-        let mut pid = 0u32;
-        GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut pid));
-        if pid == 0 || pid == std::process::id() { return; }
-        let Ok(p) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return };
-        let mut t = windows::Win32::Foundation::HANDLE::default();
-        let elevated = OpenProcessToken(p, windows::Win32::Security::TOKEN_QUERY, &mut t).is_err();
-        if !elevated { let _ = CloseHandle(t); }
-        let mut buf = [0u16; 512]; let mut n = buf.len() as u32;
-        let name = if QueryFullProcessImageNameW(p, PROCESS_NAME_WIN32, windows::core::PWSTR(buf.as_mut_ptr()), &mut n).is_ok() {
-            String::from_utf16_lossy(&buf[..n as usize]).rsplit('\\').next().unwrap_or("").to_string()
-        } else { String::new() };
-        let _ = CloseHandle(p);
-        if !elevated || name.is_empty() { return; }
-        let mut seen = SEEN.lock().unwrap();
-        if seen.contains(&name) { return; }
-        seen.push(name.clone());
-        ctx::log(&format!("Alt+Tab: {name} запущен с правами администратора — над ним работает Alt+Tab Windows (нужна галочка «Окна администратора», окна администратора={})", cfg()["admin"] == true));
-    }
+    let (name, elevated) = crate::guard::foreground();
+    if !elevated || name.is_empty() { return; }
+    let mut seen = SEEN.lock().unwrap();
+    if seen.contains(&name) { return; }
+    seen.push(name.clone());
+    ctx::log(&format!("Alt+Tab: {name} запущен с правами администратора — над ним работает Alt+Tab Windows (нужна галочка «Окна администратора», окна администратора={})", cfg()["admin"] == true));
 }
 
 // ---------- сам помощник (Bar.exe --alttab-helper, с правами администратора) ----------
@@ -399,21 +441,23 @@ pub fn helper_main() {
         RegisterClassW(&wc);
         let Ok(h) = CreateWindowExW(WINDOW_EX_STYLE(0), windows::core::PCWSTR(cls.as_ptr()), windows::core::PCWSTR::null(), WINDOW_STYLE(0), 0, 0, 0, 0, Some(HWND_MESSAGE), None, Some(inst.into()), None) else { return };
         // основной Bar — с обычными правами: разрешить его сообщения этому окну
-        for m in [WM_AT_ALLOW, WM_AT_FOCUS, WM_AT_QUIT, WM_AT_CLOSED] { let _ = ChangeWindowMessageFilterEx(h, m, MSGFLT_ALLOW, None); }
-        let mut hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(kb), Some(inst.into()), 0).ok();
+        for m in [WM_AT_ALLOW, WM_AT_FOCUS, WM_AT_QUIT, WM_AT_CLOSED, WM_AT_REHOOK] { let _ = ChangeWindowMessageFilterEx(h, m, MSGFLT_ALLOW, None); }
+        hook_thread_priority();
+        // приёмник основного Bar — сразу, а не через 250 мс: иначе первые нажатия уходили в никуда
+        if let Some(s) = sink_hwnd() { SINK.store(s.0 as isize, Ordering::Relaxed); }
+        let mut hook = None;
+        rehook(&mut hook);
         let _ = SetTimer(Some(h), 1, 250, None);
         let mut ticks = 0u32;
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            if msg.message == WM_AT_REHOOK { if !open_now() { rehook(&mut hook); } continue; }
             if msg.message == WM_TIMER {
                 ticks += 1;
                 // основной Bar закрылся (выход, обновление) — закрыться тоже, иначе Bar.exe остался бы занят
                 match sink_hwnd() { Some(s) => SINK.store(s.0 as isize, Ordering::Relaxed), None => if ticks > 8 { break } }
-                // раз в 30 с — перехватчик заново (если Windows его сняла)
-                if ticks % 120 == 0 && !OPEN.load(Ordering::Relaxed) {
-                    if let Some(k) = hook.take() { let _ = UnhookWindowsHookEx(k); }
-                    hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(kb), Some(inst.into()), 0).ok();
-                }
+                // раз в 10 с — перехватчик заново (если Windows его сняла)
+                if ticks % 40 == 0 && !open_now() { rehook(&mut hook); }
                 continue;
             }
             DispatchMessageW(&msg);
