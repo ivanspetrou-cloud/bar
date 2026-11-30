@@ -199,8 +199,28 @@ fn show(on: bool) {
     }
 }
 
+/// последние события переключателя — в журнал, если он «завис» на экране
+static TRAIL: Mutex<Vec<String>> = Mutex::new(Vec::new());
+fn trail(x: String) { let mut t = TRAIL.lock().unwrap(); t.push(format!("{} {}", ctx::now_ms() % 100_000, x)); let n = t.len(); if n > 12 { t.drain(..n - 12); } }
+fn visible() -> bool { ctx::app().get_webview_window(LABEL).and_then(|w| w.hwnd().ok()).map_or(false, |h| unsafe { IsWindowVisible(HWND(h.0 as *mut _)).as_bool() }) }
+/// Переключатель на экране, а Alt не зажат больше секунды, — значит, закрытие потерялось (помощник перезапустился, пока он
+/// был открыт, и т. п.). Окно во весь монитор поверх всего, хоть и прозрачное, забирало мышь — док и окна под ним не открывались
+fn stuck_check(since: &mut Option<std::time::Instant>) {
+    if !visible() || key_down(VK_MENU) { *since = None; return; }
+    let t = *since.get_or_insert_with(std::time::Instant::now);
+    if t.elapsed() < Duration::from_millis(1200) { return; }
+    *since = None;
+    let tr = TRAIL.lock().unwrap().join(", ");
+    ctx::log(&format!("Alt+Tab: переключатель остался на экране без Alt — закрыт (открыт={} помощник={}; события: {tr})", OPEN.load(Ordering::Relaxed), HELPER_ON.load(Ordering::Relaxed)));
+    OPEN.store(false, Ordering::Relaxed);
+    if let Some(h) = helper_hwnd() { unsafe { let _ = PostMessageW(Some(h), WM_AT_CLOSED, WPARAM(0), LPARAM(0)); } }
+    ctx::emit_to(LABEL, "at-commit", json!(false));
+    show(false);
+}
+
 fn worker(rx: std::sync::mpsc::Receiver<Ev>) {
     for e in rx {
+        trail(format!("{e:?}"));
         match e {
             Ev::Open(dir) => {
                 let Some(w) = ctx::app().get_webview_window(LABEL) else { continue };
@@ -245,7 +265,8 @@ pub fn start(app: &tauri::AppHandle) {
     let _ = TX.set(Mutex::new(tx));
     std::thread::spawn(move || worker(rx));
     { let c = cfg(); ctx::log(&format!("Alt+Tab: включён={} окна администратора={}", c["on"] != false, c["admin"] == true)); }
-    std::thread::spawn(|| loop {
+    std::thread::spawn(|| { let mut since = None; loop {
+        stuck_check(&mut since);
         let allow = compute_allow();
         ALLOW.store(allow, Ordering::Relaxed);
         // помощник с правами администратора: есть ли он, и передать ему «перехватывать ли»
@@ -260,7 +281,7 @@ pub fn start(app: &tauri::AppHandle) {
         }
         if let Some(h) = h { unsafe { let _ = PostMessageW(Some(h), WM_AT_ALLOW, WPARAM(allow as usize), LPARAM(0)); } }
         std::thread::sleep(Duration::from_millis(200));
-    });
+    } });
     start_sink();
     // помощника запускает цикл выше (и снова — если он закрылся)
     std::thread::spawn(|| unsafe {
@@ -306,6 +327,7 @@ pub fn handle(ch: &str, a: &[Value]) -> Value {
             PICKED.store(SEQ.load(Ordering::Relaxed).max(PICKED.load(Ordering::Relaxed)), Ordering::Relaxed);
             // как Alt+Tab самой Windows — SwitchToThisWindow, без нажатий клавиш: «нажатый» Alt сбивал состояние Alt,
             // если его уже снова держали, и следующий Tab открывал Alt+Tab Windows
+            trail(format!("pick {}", arg(0)));
             let helper = helper_hwnd();
             if let Some(hp) = helper { unsafe { let _ = PostMessageW(Some(hp), WM_AT_CLOSED, WPARAM(0), LPARAM(0)); } }
             if let Some(h) = arg(0).as_i64().filter(|&h| h != 0) {
