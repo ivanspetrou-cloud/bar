@@ -137,6 +137,7 @@ fn prop_str(b: Option<Vec<u8>>) -> String { b.map(|b| s16(&b.chunks_exact(2).map
 pub fn bt() -> Value {
     let mut order: Vec<String> = Vec::new();
     let mut out: HashMap<String, Map<String, Value>> = HashMap::new();
+    let mut le: std::collections::HashSet<String> = std::collections::HashSet::new();
     unsafe {
         let Ok(set) = SetupDiGetClassDevsW(Some(&GUID_DEVCLASS_BLUETOOTH), PCWSTR::null(), None, DIGCF_PRESENT) else { return json!([]) };
         let mut d = SP_DEVINFO_DATA { cbSize: std::mem::size_of::<SP_DEVINFO_DATA>() as u32, ..Default::default() };
@@ -164,6 +165,7 @@ pub fn bt() -> Value {
             o.insert("name".into(), json!(name)); o.insert("level".into(), json!(level)); o.insert("connected".into(), json!(con)); o.insert("charging".into(), json!(chg)); o.insert("kind".into(), json!(kind));
             // у одного устройства бывает и обычный, и BLE-узел — склеиваем по адресу
             let addr = id.find("DEV_").and_then(|p| id.get(p + 4..p + 16)).unwrap_or(&id).to_string();
+            if id.starts_with("BTHLE\\") { le.insert(addr.clone()); }
             match out.get_mut(&addr) {
                 None => { order.push(addr.clone()); out.insert(addr, o); }
                 Some(prev) => {
@@ -178,11 +180,14 @@ pub fn bt() -> Value {
         }
         let _ = SetupDiDestroyDeviceInfoList(set);
     }
+    // заряд, которого Windows не знает: эфир BLE (AirPods, Fast Pair), прямое чтение BLE, геймпады
+    let addrs: Vec<(u64, bool)> = order.iter().map(|a| (u64::from_str_radix(a, 16).unwrap_or(0), le.contains(a))).collect();
+    let mut list: Vec<Map<String, Value>> = order.iter().map(|a| out.remove(a).unwrap()).collect();
+    crate::wireless::enrich(&mut list, &addrs);
     // одинаковые имена (два геймпада Xbox) — различаем номером
     let mut seen: HashMap<String, i32> = HashMap::new();
     let mut res = Vec::new();
-    for a in order {
-        let mut o = out.remove(&a).unwrap();
+    for mut o in list {
         let n = o["name"].as_str().unwrap_or("").to_string();
         let c = seen.entry(n.clone()).or_insert(0); *c += 1;
         if *c > 1 { o.insert("name".into(), json!(format!("{} {}", n, c))); }

@@ -425,6 +425,12 @@ function devList(all) {
   if (changed) store.set('devLast2', devLast);
   return all ? list : list.filter((d) => !devHidden.has(d.name));
 }
+// наушники из эфира (AirPods, Fast Pair): « · Л 80% · П 70% · кейс 50%»
+function devParts(d) {
+  const p = d.parts; if (!p) return '';
+  const f = (n, v, c) => (v >= 0 ? ` · ${n} ${v}%${c ? '⚡' : ''}` : '');
+  return f('Л', p.l, p.lc) + f('П', p.r, p.rc) + f('кейс', p.c, p.cc);
+}
 const liveHooks = new Set();
 let artUrl = '', artSrc = '';
 bar.onSensors((p) => {
@@ -477,7 +483,7 @@ const IND = [
     : `<span class="kb-ind">${esc(S.layout.slice(0, 2).toUpperCase())}</span>` },
   { id: 'mic', name: 'Микрофон выключен', desc: 'значок, только когда микрофон без звука', html: () => S.audio && S.audio.micMuted ? `<span class="ind red-t" title="Микрофон выключен">${icon('micoff')}</span>` : '' },
   { id: 'volume', name: 'Громкость', desc: 'уровень и «без звука»', html: () => S.audio ? `<span class="ind${S.audio.muted ? ' mut' : ''}" title="Громкость">${icon(S.audio.muted ? 'mute' : S.audio.volume < 40 ? 'voldown' : 'volup')}${S.audio.muted ? '' : S.audio.volume + '%'}</span>` : '' },
-  { id: 'bt', name: 'Беспроводные устройства', desc: 'заряд мыши, наушников, геймпадов', html: () => devList().filter((d) => d.connected && d.level >= 0).map((d) => `<span class="ind${d.level <= 20 && !d.charging ? ' red-t' : ''}" title="${esc(d.name)}${d.charging ? ' · заряжается' : ''}">${icon(devIcon(d.name, d.kind))}${d.charging ? `<span class="hi-t">${icon('bolt')}</span>` : ''}${d.level}%</span>`).join('') },
+  { id: 'bt', name: 'Беспроводные устройства', desc: 'заряд мыши, наушников, геймпадов', html: () => devList().filter((d) => d.connected && d.level >= 0).map((d) => `<span class="ind${d.level <= 20 && !d.charging ? ' red-t' : ''}" title="${esc(d.name + devParts(d))}${d.charging ? ' · заряжается' : ''}">${icon(devIcon(d.name, d.kind))}${d.charging ? `<span class="hi-t">${icon('bolt')}</span>` : ''}${d.level}%</span>`).join('') },
   { id: 'net', name: 'Сеть', desc: 'Ethernet, Wi‑Fi и сигнал', html: () => {
     const n = S.net; if (!n) return '';
     if (!n.online) return `<span class="ind red-t" title="Нет сети">${icon('offline')}</span>`;
@@ -1547,7 +1553,7 @@ tool({
     // какие устройства показывать: все, что Bar видит сейчас или видел раньше
     function devPick() {
       const box = h('div', { class: 'dev-pick' });
-      const st = (d) => !d ? 'давно не на связи' : d.connected ? (d.level >= 0 ? d.level + '%' + (d.charging ? ' · заряжается' : '') : 'на связи') : 'нет связи' + (d.last != null ? ' · ' + d.last + '%' : '');
+      const st = (d) => !d ? 'давно не на связи' : d.connected ? (d.level >= 0 ? d.level + '%' + devParts(d) + (d.charging ? ' · заряжается' : '') : 'на связи') : 'нет связи' + (d.last != null ? ' · ' + d.last + '%' : '');
       const draw = () => {
         const cur = new Map(devList(true).map((d) => [d.name, d]));
         const names = [...new Set([...cur.keys(), ...Object.keys(devLast), ...devHidden])].sort((a, b) => (!!cur.get(b) - !!cur.get(a)) || a.localeCompare(b));
@@ -2710,7 +2716,7 @@ function devicesCard() {
     if (batt) rows.push({ name: 'Этот компьютер', level: batt.level, connected: true, ic: 'laptop', charging: batt.charging });
     list.forEach((d) => rows.push({ ...d, ic: devIcon(d.name, d.kind) }));
     card.replaceChildren(h('h4', {}, 'Устройства'),
-      ...rows.slice(0, 5).map((d) => h('div', { class: 'dev' + (d.connected ? '' : ' off'), title: d.connected ? d.name + (d.level === -2 ? ' · на связи; эта прошивка приёмника не сообщает заряд' : '') + (d.charging ? ' · заряжается' : '') : `${d.name} · сейчас не на связи${d.last != null ? ', последний заряд ' + d.last + '%' : ''}` },
+      ...rows.slice(0, 5).map((d) => h('div', { class: 'dev' + (d.connected ? '' : ' off'), title: d.connected ? d.name + devParts(d) + (d.level === -2 ? ' · на связи; эта прошивка приёмника не сообщает заряд' : '') + (d.charging ? ' · заряжается' : '') : `${d.name} · сейчас не на связи${d.last != null ? ', последний заряд ' + d.last + '%' : ''}` },
         I(d.ic), h('span', { class: 'txt' }, shortDev(d.name)),
         h('b', { class: d.connected && d.level >= 0 && d.level <= 20 && !d.charging ? 'red-t' : '' }, d.charging ? h('span', { class: 'hi-t', html: icon('bolt') }) : null,
           d.connected ? (d.level >= 0 ? d.level + '%' : 'на связи') : (d.level === -1 && /mouse|keyboard|headphones/.test(d.kind || '') ? 'не отвечает' : 'нет связи') + (d.last != null ? ` · ${d.last}%` : '')),

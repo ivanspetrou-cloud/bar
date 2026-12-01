@@ -253,7 +253,7 @@ impl Core {
             "g435has" => Ok(json!(hid::g435_present())),
             "g435" => Ok(json!(hid::g435_read())),
             "audiobusy" => Ok(json!(crate::events::audio_busy())),
-            "hiddiag" => Ok(json!(hid::diag())),
+            "hiddiag" => { let mut l = hid::diag(); l.push(String::new()); l.extend(crate::wireless::diag()); Ok(json!(l)) }
             "monsizes" => Ok(sys::monsizes()),
             "exeinfo" => Ok(sys::exeinfo(a)),
             "camlist" => Ok(sys::camlist()),

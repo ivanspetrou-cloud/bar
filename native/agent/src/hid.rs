@@ -66,10 +66,18 @@ impl Dev {
     fn get_feature(&self, b: &mut [u8]) -> bool { unsafe { HidD_GetFeature(self.0, b.as_mut_ptr() as *mut _, b.len() as u32) } }
     fn set_feature(&self, b: &[u8]) -> bool { unsafe { HidD_SetFeature(self.0, b.as_ptr() as *const _, b.len() as u32) } }
 }
+/// для wireless.rs: открыть HID на чтение, прочитать входной отчёт, запросить feature-отчёт
+pub(crate) mod raw {
+    pub(crate) use super::{caps, paths, vid_pid};
+    pub(crate) struct H(super::Dev);
+    pub(crate) fn open_read(p: &str) -> Option<H> { super::open(p, super::RW, true).or_else(|| super::open(p, 0x8000_0000, true)).map(H) }
+    pub(crate) fn read_report(h: &H, len: usize, ms: u64) -> Option<Vec<u8>> { h.0.read(len, ms) }
+    pub(crate) fn get_feature(h: &H, b: &mut [u8]) -> bool { h.0.get_feature(b) }
+}
 fn left(until: Instant) -> u64 { until.saturating_duration_since(Instant::now()).as_millis() as u64 }
 
 // ---------- поиск интерфейсов ----------
-fn paths(vid: &str) -> Vec<String> {
+pub(crate) fn paths(vid: &str) -> Vec<String> {
     let mut res = Vec::new();
     unsafe {
         let g = HidD_GetHidGuid();
@@ -96,8 +104,8 @@ fn paths(vid: &str) -> Vec<String> {
     res
 }
 #[derive(Default, Clone, Copy)]
-struct Caps { usage: u16, page: u16, inp: u16, out: u16, feat: u16 }
-fn caps(p: &str) -> Option<(Caps, String)> {
+pub(crate) struct Caps { pub usage: u16, pub page: u16, pub inp: u16, pub out: u16, pub feat: u16 }
+pub(crate) fn caps(p: &str) -> Option<(Caps, String)> {
     let h = open(p, 0, false)?;
     unsafe {
         let mut sb = [0u16; 256];
@@ -111,7 +119,7 @@ fn caps(p: &str) -> Option<(Caps, String)> {
     }
 }
 // «vid_xxxx&pid_yyyy» → (vid, pid)
-fn vid_pid(lp: &str) -> Option<(String, String)> {
+pub(crate) fn vid_pid(lp: &str) -> Option<(String, String)> {
     let i = lp.find("vid_")?;
     let v = lp.get(i + 4..i + 8)?;
     if lp.get(i + 8..i + 13)? != "&pid_" { return None; }

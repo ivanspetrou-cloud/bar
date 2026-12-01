@@ -12,6 +12,12 @@ version = "0.62"
 features = [
   "Foundation",
   "Foundation_Collections",
+  "Devices_Bluetooth",
+  "Devices_Bluetooth_Advertisement",
+  "Devices_Bluetooth_GenericAttributeProfile",
+  "Devices_Power",
+  "Gaming_Input",
+  "System_Power",
   "Globalization",
   "Graphics_Imaging",
   "Media_Ocr",

@@ -6,5 +6,6 @@ pub mod img;
 pub mod sys;
 mod tools;
 pub mod win;
+pub mod wireless;
 mod core;
 pub use crate::core::{Core, CMDS};

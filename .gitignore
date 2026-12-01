@@ -19,3 +19,4 @@ extension/page.js
 .idea/
 Thumbs.db
 desktop.ini
+native/agent/target/
