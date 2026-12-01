@@ -917,10 +917,25 @@ const Rec = {
   on() { return !!this.mr; },
   async start() {
     // выбранный микрофон (Настройки диктофона); если его отключили — системный по умолчанию
-    const id = store.get('micId', '');
+    const id = store.get('micId', ''), want = store.get('micName', '');
     const base = { echoCancellation: true, noiseSuppression: true };
-    try { this.stream = await navigator.mediaDevices.getUserMedia({ audio: id ? { ...base, deviceId: { exact: id } } : base }); }
-    catch (e) { if (!id) throw e; this.stream = await navigator.mediaDevices.getUserMedia({ audio: base }); flash('Выбранный микрофон не найден — записываю с системного', 3500); }
+    const gum = (a) => navigator.mediaDevices.getUserMedia({ audio: a });
+    const norm = (s) => String(s || '').replace(/\s*\([0-9a-f]{4}:[0-9a-f]{4}\)\s*$/i, '').trim().toLowerCase();
+    const lost = () => flash('Выбранный микрофон не найден — записываю с системного', 3500);
+    if (want) {
+      // выбран по названию из Windows: открыть системный, и если это не он — найти его среди устройств (названия видны, пока микрофон открыт)
+      this.stream = await gum(base);
+      const tr = this.stream.getAudioTracks()[0];
+      if (norm(tr && tr.label) !== norm(want)) {
+        let d = null;
+        try { d = (await navigator.mediaDevices.enumerateDevices()).find((x) => x.kind === 'audioinput' && x.deviceId !== 'default' && x.deviceId !== 'communications' && norm(x.label) === norm(want)); } catch {}
+        if (d) { const s = await gum({ ...base, deviceId: { exact: d.deviceId } }).catch(() => null); if (s) { this.stream.getTracks().forEach((t) => t.stop()); this.stream = s; } else lost(); }
+        else lost();
+      }
+    } else {
+      try { this.stream = await gum(id ? { ...base, deviceId: { exact: id } } : base); }
+      catch (e) { if (!id) throw e; this.stream = await gum(base); lost(); }
+    }
     const ac = new AudioContext();
     this.ac = ac;
     this.analyser = ac.createAnalyser(); this.analyser.fftSize = 64;
@@ -989,16 +1004,17 @@ tool({
     }
     // выбор устройства записи: автоматический выбор Windows не всегда тот
     const mic = h('select', { class: 'field mic-sel', 'aria-label': 'Микрофон для записи', title: 'Микрофон для записи' });
+    // список — из Windows: страница видит названия микрофонов, только пока сама держит микрофон открытым
     async function loadMics() {
-      let devs = [];
-      try { devs = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'audioinput' && d.deviceId !== 'default' && d.deviceId !== 'communications'); } catch {}
-      const cur = store.get('micId', '');
+      let ms = [];
+      try { ms = (await bar.micList()) || []; } catch {}
+      const cur = store.get('micName', '');
       mic.replaceChildren(h('option', { value: '' }, 'Микрофон: как в Windows'),
-        ...devs.map((d, i) => h('option', { value: d.deviceId }, (d.label || `Микрофон ${i + 1}`).replace(/\s*\([0-9a-f]{4}:[0-9a-f]{4}\)\s*$/i, ''))));
-      mic.value = devs.some((d) => d.deviceId === cur) ? cur : '';
+        ...ms.map((m) => h('option', { value: m.name || '' }, (m.name || 'Микрофон').replace(/^Микрофон\s*\((.+)\)$/i, '$1') + (m.def ? ' · по умолчанию' : ''))));
+      mic.value = ms.some((m) => m.name === cur) ? cur : '';
       mic.disabled = Rec.on();
     }
-    mic.onchange = () => { store.set('micId', mic.value); flash(mic.value ? 'Микрофон выбран' : 'Микрофон как в Windows', 1500); };
+    mic.onchange = () => { store.set('micName', mic.value); store.set('micId', ''); flash(mic.value ? 'Микрофон выбран' : 'Микрофон как в Windows', 1500); };
     navigator.mediaDevices.addEventListener('devicechange', loadMics);
     el.append(h('div', { class: 'split' }, h('div', { class: 'hero' }, btn, time, wave, mic, h('div', { class: 'muted small' }, 'Запись продолжается, даже если нотч свёрнут')), h('div', { class: 'col' }, list)));
     sync(); loadList(); loadMics();
