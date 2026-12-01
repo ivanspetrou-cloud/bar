@@ -151,6 +151,7 @@ for (const page of ['index.html', 'taskbar.html', 'overlay.html', 'alttab.html']
   html = html.replace(/connect-src [^;"]+/, CSP_CONNECT);
   if (!/connect-src/.test(html)) html = html.replace(/img-src ([^;"]+)/, `img-src $1; ${CSP_CONNECT}`);
   html = html.replace(/img-src ([^;"]+)/, 'img-src $1 http://barimg.localhost');
+  html = html.replace(/media-src ([^;"]+)/, 'media-src $1 http://barvoice.localhost');
   html = html.replace('../../node_modules/lucide/dist/umd/lucide.min.js', 'lucide.min.js').replace('../../node_modules/jsqr/dist/jsQR.js', 'jsQR.js');
   html = html.replace(/(\s*)(<script src="[^"]+"><\/script>)/, '$1<script src="qrcode.js"></script>$1<script src="bar-tauri.js"></script>$1$2');
   fs.writeFileSync(path.join(out, page), html);
@@ -158,7 +159,12 @@ for (const page of ['index.html', 'taskbar.html', 'overlay.html', 'alttab.html']
 // картинки музыки: в Electron — своя схема barimg://, в WebView2 своя схема выглядит как http://barimg.localhost
 for (const f of ['app.js', 'lab.js', 'taskbar.js']) {
   const p = path.join(out, f);
-  if (fs.existsSync(p)) fs.writeFileSync(p, fs.readFileSync(p, 'utf8').replaceAll('barimg://img/', 'http://barimg.localhost/img/'));
+  if (!fs.existsSync(p)) continue;
+  let js = fs.readFileSync(p, 'utf8').replaceAll('barimg://img/', 'http://barimg.localhost/img/');
+  // записи диктофона: file:/// WebView2 не открывает — их отдаёт Bar (tauri/src/shell.rs, voice_file)
+  const VOICE = "'file:///' + f.path.replace(/\\\\/g, '/')";
+  if (f === 'app.js') { if (!js.includes(VOICE)) throw new Error('make-ui: не найден адрес записи диктофона в app.js'); js = js.replace(VOICE, "'http://barvoice.localhost/' + encodeURIComponent(f.name)"); }
+  fs.writeFileSync(p, js);
 }
 console.log('tauri/dist готов:', api.length, 'методов window.bar');
 

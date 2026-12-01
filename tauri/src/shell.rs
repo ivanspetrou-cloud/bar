@@ -180,6 +180,32 @@ pub fn list_voice() -> Value {
     json!(v.into_iter().take(30).map(|x| x.1).collect::<Vec<_>>())
 }
 
+/// файл записи для плеера: имя без папок, только .webm из папки Voice; с поддержкой Range (перемотка)
+pub fn voice_file(path: &str, range: Option<&str>) -> tauri::http::Response<Vec<u8>> {
+    let r = tauri::http::Response::builder().header("Access-Control-Allow-Origin", "*");
+    let raw = path.trim_start_matches('/').as_bytes();
+    let mut b = Vec::with_capacity(raw.len());
+    let mut i = 0;
+    while i < raw.len() {
+        if raw[i] == b'%' && i + 2 < raw.len() { if let Ok(x) = u8::from_str_radix(std::str::from_utf8(&raw[i + 1..i + 3]).unwrap_or(""), 16) { b.push(x); i += 3; continue; } }
+        b.push(raw[i]); i += 1;
+    }
+    let name = String::from_utf8_lossy(&b).to_string();
+    let bad = || tauri::http::Response::builder().status(404).body(Vec::new()).unwrap();
+    if name.is_empty() || !name.ends_with(".webm") || name.contains(['/', '\\', ':']) || name.contains("..") { return bad(); }
+    let Ok(data) = std::fs::read(ctx::docs_dir("Voice").join(&name)) else { return bad() };
+    let len = data.len();
+    let r = r.header("Content-Type", "audio/webm").header("Accept-Ranges", "bytes");
+    if let Some((a, b)) = range.and_then(|h| h.strip_prefix("bytes=")).and_then(|x| x.split_once('-')) {
+        let start: usize = a.trim().parse().unwrap_or(0);
+        let end: usize = b.trim().parse().ok().filter(|e: &usize| *e < len).unwrap_or(len.saturating_sub(1));
+        if start < len && start <= end {
+            return r.status(206).header("Content-Range", format!("bytes {start}-{end}/{len}")).body(data[start..=end].to_vec()).unwrap();
+        }
+    }
+    r.status(200).body(data).unwrap()
+}
+
 // ---------- запуск программ, места Windows, питание ----------
 pub fn app_launch(a: &Value) -> Value {
     bar_agent::win::allow_foreground(); // запущенная программа откроется впереди, а не позади (см. win.rs)

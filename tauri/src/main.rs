@@ -219,6 +219,12 @@ fn main() {
             let path = req.uri().path().to_string();
             std::thread::spawn(move || { let (code, ct, body) = music::image(&path); resp.respond(tauri::http::Response::builder().status(code).header("Content-Type", ct).header("Access-Control-Allow-Origin", "*").header("Cache-Control", "max-age=86400").body(body).unwrap()); });
         })
+        // записи диктофона: http://barvoice.localhost/<имя>.webm — только файлы из папки Voice (file:/// WebView2 не открывает)
+        .register_asynchronous_uri_scheme_protocol("barvoice", |_ctx, req, resp| {
+            let path = req.uri().path().to_string();
+            let range = req.headers().get("range").and_then(|v| v.to_str().ok()).map(String::from);
+            std::thread::spawn(move || resp.respond(shell::voice_file(&path, range.as_deref())));
+        })
         .invoke_handler(tauri::generate_handler![ipc])
         .setup(move |app| {
             let h = app.handle().clone();
