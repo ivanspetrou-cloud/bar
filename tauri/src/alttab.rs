@@ -56,6 +56,7 @@ const WM_AT_FOCUS: u32 = WM_APP + 11;  // Bar → помощник: вывест
 const WM_AT_QUIT: u32 = WM_APP + 12;   // Bar → помощник: закрыться
 const WM_AT_CLOSED: u32 = WM_APP + 13; // Bar → помощник: переключатель закрыт (выбрали мышью)
 const WM_AT_REHOOK: u32 = WM_APP + 14; // Bar → помощник / своему потоку перехватчика: поставить перехватчик заново
+const WM_AT_ALTQ: u32 = WM_APP + 15;   // Bar → помощник: зажат ли Alt (ответ 1 / 0)
 /// поток перехватчика клавиш в этом процессе — ему шлём WM_AT_REHOOK
 static HOOK_TID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
@@ -114,6 +115,15 @@ fn send(e: Ev) {
         return;
     }
     if let Some(t) = TX.get() { let _ = t.lock().unwrap().send(e); }
+}
+/// Зажат ли Alt. Пока впереди окно администратора (игра из Steam), Windows не показывает Bar с обычными правами
+/// нажатые клавиши — Alt «не зажат», и переключатель закрывался через секунду, хотя Alt держали. Тогда спрашиваем
+/// помощника с правами администратора: ему видно (молчит дольше 200 мс — считаем, что не зажат)
+fn alt_held() -> bool {
+    if key_down(VK_MENU) { return true; }
+    let Some(h) = helper_hwnd() else { return false };
+    let mut r = 0usize;
+    unsafe { SendMessageTimeoutW(h, WM_AT_ALTQ, WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG, 200, Some(&mut r)).0 != 0 && r == 1 }
 }
 fn key_down(vk: VIRTUAL_KEY) -> bool { unsafe { GetAsyncKeyState(vk.0 as i32) as u16 & 0x8000 != 0 } }
 
@@ -206,7 +216,7 @@ fn visible() -> bool { ctx::app().get_webview_window(LABEL).and_then(|w| w.hwnd(
 /// Переключатель на экране, а Alt не зажат больше секунды, — значит, закрытие потерялось (помощник перезапустился, пока он
 /// был открыт, и т. п.). Окно во весь монитор поверх всего, хоть и прозрачное, забирало мышь — док и окна под ним не открывались
 fn stuck_check(since: &mut Option<std::time::Instant>) {
-    if !visible() || key_down(VK_MENU) { *since = None; return; }
+    if !visible() || alt_held() { *since = None; return; }
     let t = *since.get_or_insert_with(std::time::Instant::now);
     if t.elapsed() < Duration::from_millis(1200) { return; }
     *since = None;
@@ -451,6 +461,7 @@ unsafe extern "system" fn helperproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) ->
         WM_AT_FOCUS => { OPEN.store(false, Ordering::Relaxed); focus_window(wp.0 as i64); LRESULT(0) }
         WM_AT_CLOSED => { OPEN.store(false, Ordering::Relaxed); LRESULT(0) }
         WM_AT_QUIT => { PostQuitMessage(0); LRESULT(0) }
+        WM_AT_ALTQ => LRESULT(key_down(VK_MENU) as isize),
         _ => DefWindowProcW(h, m, wp, lp),
     }
 }
@@ -464,7 +475,7 @@ pub fn helper_main() {
         RegisterClassW(&wc);
         let Ok(h) = CreateWindowExW(WINDOW_EX_STYLE(0), windows::core::PCWSTR(cls.as_ptr()), windows::core::PCWSTR::null(), WINDOW_STYLE(0), 0, 0, 0, 0, Some(HWND_MESSAGE), None, Some(inst.into()), None) else { return };
         // основной Bar — с обычными правами: разрешить его сообщения этому окну
-        for m in [WM_AT_ALLOW, WM_AT_FOCUS, WM_AT_QUIT, WM_AT_CLOSED, WM_AT_REHOOK] { let _ = ChangeWindowMessageFilterEx(h, m, MSGFLT_ALLOW, None); }
+        for m in [WM_AT_ALLOW, WM_AT_FOCUS, WM_AT_QUIT, WM_AT_CLOSED, WM_AT_REHOOK, WM_AT_ALTQ] { let _ = ChangeWindowMessageFilterEx(h, m, MSGFLT_ALLOW, None); }
         hook_thread_priority();
         // приёмник основного Bar — сразу, а не через 250 мс: иначе первые нажатия уходили в никуда
         if let Some(s) = sink_hwnd() { SINK.store(s.0 as isize, Ordering::Relaxed); }
