@@ -214,7 +214,8 @@ fn stuck_check(since: &mut Option<std::time::Instant>) {
     ctx::log(&format!("Alt+Tab: переключатель остался на экране без Alt — закрыт (открыт={} помощник={}; события: {tr})", OPEN.load(Ordering::Relaxed), HELPER_ON.load(Ordering::Relaxed)));
     OPEN.store(false, Ordering::Relaxed);
     if let Some(h) = helper_hwnd() { unsafe { let _ = PostMessageW(Some(h), WM_AT_CLOSED, WPARAM(0), LPARAM(0)); } }
-    ctx::emit_to(LABEL, "at-commit", json!(false));
+    // не «at-commit»: страница ответила бы «выбором», а он, придя позже, закрыл бы уже следующий Alt+Tab
+    ctx::emit_to(LABEL, "at-reset", json!(null));
     show(false);
 }
 

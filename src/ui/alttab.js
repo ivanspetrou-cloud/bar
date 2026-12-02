@@ -262,13 +262,15 @@ bar.onAtMove(onMove);
 window.__at = { open: onOpen, move: onMove, state: () => ({ open, shown, sel, cols, n: list.length }) };
 bar.onAtCommit((ok) => { if (!open) return; if (ok) pick(); else cancel(); }); // уже выбрали мышью — отпущенный Alt ничего не делает
 
-function finish(hwnd) {
+function close() {
   open = false; clearTimeout(showT); clearTimeout(thumbT);
   bar.thumbsClear(true);
   document.body.classList.add('leave');
   document.body.classList.remove('shown');
-  bar.atPick(hwnd || 0);
 }
+function finish(hwnd) { close(); bar.atPick(hwnd || 0); }
+// Bar сам закрыл «зависший» переключатель — только закрыться: запоздалый «выбор» отсюда закрыл бы уже новый Alt+Tab
+if (bar.onAtReset) bar.onAtReset(() => { if (open) close(); });
 function pick() { const w = list[sel]; finish(w ? w.hwnd : 0); }
 function cancel() { finish(0); }
 function closeWin(i) {

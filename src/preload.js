@@ -114,6 +114,7 @@ contextBridge.exposeInMainWorld('bar', {
   onAtOpen: on('at-open'),
   onAtMove: on('at-move'),
   onAtCommit: on('at-commit'),
+  onAtReset: on('at-reset'),
   tbTray: () => ipcRenderer.invoke('tb-tray'),
   tbTrayDebug: () => ipcRenderer.invoke('tb-tray-debug'),
   tbTrayClick: (key, kind) => ipcRenderer.send('tb-tray-click', key, kind),
