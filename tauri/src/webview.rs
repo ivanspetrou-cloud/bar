@@ -17,12 +17,43 @@ pub static USE_ARGS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBo
 /// параметры движка для нового окна (одинаковые у всех окон)
 pub fn args() -> &'static str { if USE_ARGS.load(std::sync::atomic::Ordering::Relaxed) { ARGS } else { DEFAULT_ARGS } }
 
+/// Окно без рамки Windows по-настоящему. Tauri (tao) оставляет окнам «без рамки» заголовок, меню окна и кнопки
+/// «свернуть/развернуть» и только прячет их; пока Windows загружается и её оформление ещё не готово, эта рамка
+/// рисовалась поверх нотча (полоса с кнопками во всю ширину экрана). tao возвращает стиль при каждом своём изменении окна
+/// (например, «пропускать мышь» у нотча) — поэтому перехват WM_STYLECHANGING срезает рамку и тогда.
+const FRAME: u32 = 0x00C0_0000 | 0x0008_0000 | 0x0004_0000 | 0x0002_0000 | 0x0001_0000; // WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX
+unsafe extern "system" fn frame_proc(h: windows::Win32::Foundation::HWND, msg: u32, wp: windows::Win32::Foundation::WPARAM, lp: windows::Win32::Foundation::LPARAM, _id: usize, _data: usize) -> windows::Win32::Foundation::LRESULT {
+    use windows::Win32::UI::WindowsAndMessaging::{STYLESTRUCT, WM_STYLECHANGING};
+    if msg == WM_STYLECHANGING && wp.0 as i32 == -16 /* GWL_STYLE */ && lp.0 != 0 {
+        let s = &mut *(lp.0 as *mut STYLESTRUCT);
+        if s.styleNew & 0x4000_0000 == 0 { s.styleNew = (s.styleNew & !FRAME) | 0x8000_0000; } // не WS_CHILD → WS_POPUP без рамки
+    }
+    windows::Win32::UI::Shell::DefSubclassProc(h, msg, wp, lp)
+}
+fn no_frame(w: &WebviewWindow) {
+    let Ok(h) = w.hwnd() else { return };
+    let h = h.0 as isize;
+    // перехват окна ставится только из его потока — потока окон Tauri
+    let _ = w.run_on_main_thread(move || unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::*;
+        let hw = windows::Win32::Foundation::HWND(h as *mut _);
+        let _ = windows::Win32::UI::Shell::SetWindowSubclass(hw, Some(frame_proc), 0x42415246, 0);
+        let st = GetWindowLongPtrW(hw, GWL_STYLE) as u32;
+        let ns = (st & !FRAME) | 0x8000_0000;
+        if ns != st {
+            SetWindowLongPtrW(hw, GWL_STYLE, ns as i32 as isize);
+            let _ = SetWindowPos(hw, None, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        }
+    });
+}
+
 pub fn attach(w: &WebviewWindow) {
     // «не полноэкранное окно» для Windows: окна Bar во весь монитор (переключатель Alt+Tab, нотч, док) иначе считаются
     // полноэкранной программой — и Windows при каждом их показе и скрытии снова показывает свою панель задач на всех мониторах
     if let Ok(h) = w.hwnd() { unsafe {
         let _ = windows::Win32::UI::WindowsAndMessaging::SetPropW(windows::Win32::Foundation::HWND(h.0 as *mut _), windows::core::w!("NonRudeHWND"), Some(windows::Win32::Foundation::HANDLE(1 as *mut _)));
     } }
+    no_frame(w);
     let label = w.label().to_string();
     let _ = w.with_webview(move |pw| unsafe {
         let Ok(core) = pw.controller().CoreWebView2() else { return };
