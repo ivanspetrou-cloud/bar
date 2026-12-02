@@ -121,6 +121,15 @@ impl Win {
         let n = unsafe { GetClassNameW(h, &mut cls) };
         let c = String::from_utf16_lossy(&cls[..n.max(0) as usize]);
         if matches!(c.as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd") { return json!(""); }
+        // не игра и не видео на весь экран: невидимое окно (target() помнит прежнее окно, пока впереди Bar, — например,
+        // спрятанный просмотрщик фото Telegram во весь второй монитор прятал там док), скрытое DWM, прозрачный для мыши
+        // или не принимающий фокус оверлей (XT Tarkov Overlay во весь экран включал игровой режим без игры)
+        unsafe {
+            if !IsWindowVisible(h).as_bool() || IsIconic(h).as_bool() { return json!(""); }
+            let mut cloaked = 0i32;
+            if DwmGetWindowAttribute(h, DWMWA_CLOAKED, &mut cloaked as *mut _ as *mut _, 4).is_ok() && cloaked != 0 { return json!(""); }
+            if (GetWindowLongW(h, GWL_EXSTYLE) as u32 & (WS_EX_TRANSPARENT.0 | WS_EX_NOACTIVATE.0)) != 0 { return json!(""); }
+        }
         let mut r = RECT::default();
         let _ = unsafe { GetWindowRect(h, &mut r) };
         let m = monitor(h).unwrap_or_default();

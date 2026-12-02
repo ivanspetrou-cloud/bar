@@ -78,12 +78,14 @@ fn enter(gm: Game) {
     }
     let (w, h) = (gm.mon.2 as f64 / gm.k, gm.mon.3 as f64 / gm.k);
     with(|s| { s.active = Some(gm.clone()); s.miss = 0; s.gen += 1; });
+    ctx::log(&format!("игровой режим: вход — {}{}", gm.exe, if gm.manual { " (вручную)" } else { "" }));
     ctx::emit("game", json!({ "phase": "enter", "corner": gv["corner"], "fade": gv["fade"], "hold": gv["hold"], "show": gv["show"], "name": gm.name, "w": w, "h": h }));
     start_stats(gm);
 }
 fn exit(after_open: bool) {
     let Some(gm) = with(|s| s.active.take()) else { if after_open { open_after(); } return };
     stop_stats();
+    ctx::log(&format!("игровой режим: выход — {}", gm.exe));
     with(|s| { s.last_mon = Some((gm.mon.0, gm.mon.1, gm.mon.2, gm.mon.3, gm.k)); s.exit_done = after_open; });
     let gv = g();
     ctx::emit("game", json!({ "phase": "exit", "open": after_open, "panelClose": gv["panelClose"], "corner": gv["corner"], "w": gm.mon.2 as f64 / gm.k, "h": gm.mon.3 as f64 / gm.k }));

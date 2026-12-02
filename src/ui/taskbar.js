@@ -98,7 +98,7 @@ function itemEl(it) {
     els.set(it.key, el);
   }
   el._it = it;
-  const n = it.wins.length, active = it.wins.some((w) => w.active);
+  const n = it.wins.length, active = it.wins.some((w) => w.active && !w.min);
   el.classList.toggle('run', n > 0);
   el.classList.toggle('away', n === 0 && it.away.length > 0); // открыта только на другом мониторе — бледная точка
   el.classList.toggle('active', active);
@@ -287,7 +287,8 @@ async function onClick(it) {
   if (fl.length) { fl.forEach((x) => flashed.delete(x)); bar.tbUnflash(fl); }
   if (!it.wins.length && it.away.length) { bar.winFocus(it.away[0].hwnd); setTimeout(() => bar.tbRefresh(), 250); return; } // окно на другом мониторе — к нему
   if (!it.wins.length) { bar.appLaunch(it.app); bounce(it.key); return; }
-  const active = it.wins.find((w) => w.active);
+  // свёрнутое окно Windows иногда продолжает считать активным — такое не «сворачивать ещё раз», а разворачивать
+  const active = it.wins.find((w) => w.active && !w.min);
   if (active && it.wins.length === 1) { bar.winMin(active.hwnd); return; }
   if (active) {
     // несколько окон: клики по очереди переключают их
