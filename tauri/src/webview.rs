@@ -17,33 +17,30 @@ pub static USE_ARGS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBo
 /// параметры движка для нового окна (одинаковые у всех окон)
 pub fn args() -> &'static str { if USE_ARGS.load(std::sync::atomic::Ordering::Relaxed) { ARGS } else { DEFAULT_ARGS } }
 
-/// Окно без рамки Windows по-настоящему. Tauri (tao) оставляет окнам «без рамки» заголовок, меню окна и кнопки
-/// «свернуть/развернуть» и только прячет их; пока Windows загружается и её оформление ещё не готово, эта рамка
-/// рисовалась поверх нотча (полоса с кнопками во всю ширину экрана). tao возвращает стиль при каждом своём изменении окна
-/// (например, «пропускать мышь» у нотча) — поэтому перехват WM_STYLECHANGING срезает рамку и тогда.
-const FRAME: u32 = 0x00C0_0000 | 0x0008_0000 | 0x0004_0000 | 0x0002_0000 | 0x0001_0000; // WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX
+/// Рамка Windows у окон Bar не рисуется никогда. Tauri (tao) оставляет окнам «без рамки» заголовок и кнопки
+/// «свернуть/развернуть/закрыть» и только прячет их (нулевая рамка в WM_NCCALCSIZE). Но Windows всё равно рисует
+/// заголовок при активации окна и т. п. — особенно пока при загрузке её оформление не готово: поверх нотча и дока
+/// оставалась полоса с заголовком и кнопками (прозрачное окно эту часть не перерисовывает). Стиль окна не трогаем
+/// (смена стиля на ходу сама оставляла такую полосу) — запрещаем Windows рисовать рамку и заголовок.
 unsafe extern "system" fn frame_proc(h: windows::Win32::Foundation::HWND, msg: u32, wp: windows::Win32::Foundation::WPARAM, lp: windows::Win32::Foundation::LPARAM, _id: usize, _data: usize) -> windows::Win32::Foundation::LRESULT {
-    use windows::Win32::UI::WindowsAndMessaging::{STYLESTRUCT, WM_STYLECHANGING};
-    if msg == WM_STYLECHANGING && wp.0 as i32 == -16 /* GWL_STYLE */ && lp.0 != 0 {
-        let s = &mut *(lp.0 as *mut STYLESTRUCT);
-        if s.styleNew & 0x4000_0000 == 0 { s.styleNew = (s.styleNew & !FRAME) | 0x8000_0000; } // не WS_CHILD → WS_POPUP без рамки
+    use windows::Win32::Foundation::{LPARAM, LRESULT};
+    match msg {
+        0x0085 /* WM_NCPAINT */ | 0x00AE /* WM_NCUAHDRAWCAPTION */ | 0x00AF /* WM_NCUAHDRAWFRAME */ => LRESULT(0),
+        // активация: состояние меняется, но заголовок не перерисовывается (lParam = -1)
+        0x0086 /* WM_NCACTIVATE */ => windows::Win32::UI::Shell::DefSubclassProc(h, msg, wp, LPARAM(-1)),
+        _ => windows::Win32::UI::Shell::DefSubclassProc(h, msg, wp, lp),
     }
-    windows::Win32::UI::Shell::DefSubclassProc(h, msg, wp, lp)
 }
 fn no_frame(w: &WebviewWindow) {
     let Ok(h) = w.hwnd() else { return };
     let h = h.0 as isize;
     // перехват окна ставится только из его потока — потока окон Tauri
     let _ = w.run_on_main_thread(move || unsafe {
-        use windows::Win32::UI::WindowsAndMessaging::*;
+        use windows::Win32::Graphics::Gdi::{RedrawWindow, RDW_ALLCHILDREN, RDW_ERASE, RDW_FRAME, RDW_INVALIDATE};
         let hw = windows::Win32::Foundation::HWND(h as *mut _);
         let _ = windows::Win32::UI::Shell::SetWindowSubclass(hw, Some(frame_proc), 0x42415246, 0);
-        let st = GetWindowLongPtrW(hw, GWL_STYLE) as u32;
-        let ns = (st & !FRAME) | 0x8000_0000;
-        if ns != st {
-            SetWindowLongPtrW(hw, GWL_STYLE, ns as i32 as isize);
-            let _ = SetWindowPos(hw, None, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
-        }
+        // если заголовок уже успели нарисовать — стереть
+        let _ = RedrawWindow(Some(hw), None, None, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN);
     });
 }
 
