@@ -362,6 +362,13 @@ pub fn handle(ch: &str, a: &[Value]) -> Value {
 }
 
 // ---------- вывести окно вперёд (как Alt+Tab самой Windows) ----------
+/// Вывести окно вперёд так же, как это делает Alt+Tab Bar, — через помощника с правами администратора, если он есть:
+/// из дока поверх игры на весь экран обычный способ не срабатывал (окно не поднималось), а Alt+Tab — срабатывал
+pub fn focus_like_switcher(h: i64) -> bool {
+    if h == 0 { return false; }
+    let Some(hp) = helper_hwnd() else { return false };
+    unsafe { PostMessageW(Some(hp), WM_AT_FOCUS, WPARAM(h as usize), LPARAM(0)).is_ok() }
+}
 fn focus_window(h: i64) {
     unsafe {
         let w = HWND(h as isize as *mut _);

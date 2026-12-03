@@ -128,7 +128,10 @@ fn handle(app: &AppHandle, label: &str, ch: &str, a: &[Value]) -> Value {
             json!({ "hkl": p.first().unwrap_or(&""), "lang": p.get(1).unwrap_or(&""), "name": p.get(2).unwrap_or(&""), "current": p.get(3) == Some(&"1") })
         }).collect::<Vec<_>>()),
         "set-layout" => { let h = s(&arg(a, 0)); if h.trim_start_matches('-').parse::<i64>().is_err() { return Value::Null; } let v = sh.fast.call("setlayout", &h).unwrap_or(Value::Null); sensors::refresh_later("layout", 150); v }
-        "win-focus" => sh.fast.call("focus", &s(&arg(a, 0))).unwrap_or(Value::Null),
+        "win-focus" => {
+            let h = arg(a, 0).as_i64().or_else(|| arg(a, 0).as_str().and_then(|x| x.parse().ok())).unwrap_or(0);
+            if alttab::focus_like_switcher(h) { json!(true) } else { sh.fast.call("focus", &s(&arg(a, 0))).unwrap_or(Value::Null) }
+        }
         "win-min" => sh.fast.call("minimize", &s(&arg(a, 0))).unwrap_or(Value::Null),
         "win-close" => sh.fast.call("close", &s(&arg(a, 0))).unwrap_or(Value::Null),
         "find-files" => {
