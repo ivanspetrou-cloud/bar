@@ -343,7 +343,7 @@ pub fn handle(ch: &str, a: &[Value]) -> Value {
             if let Some(hp) = helper { unsafe { let _ = PostMessageW(Some(hp), WM_AT_CLOSED, WPARAM(0), LPARAM(0)); } }
             if let Some(h) = arg(0).as_i64().filter(|&h| h != 0) {
                 // окно администратора (Steam, игра) выводит вперёд помощник — у него есть на это права
-                match helper { Some(hp) => unsafe { let _ = PostMessageW(Some(hp), WM_AT_FOCUS, WPARAM(h as usize), LPARAM(0)); }, None => focus_window(h) }
+                match helper { Some(hp) => unsafe { let _ = PostMessageW(Some(hp), WM_AT_FOCUS, WPARAM(h as usize), LPARAM(0)); }, None => { focus_window(h); } }
             }
             std::thread::spawn(|| { std::thread::sleep(Duration::from_millis(170)); if !OPEN.load(Ordering::Relaxed) { show(false); } });
             Value::Null
@@ -367,15 +367,45 @@ pub fn handle(ch: &str, a: &[Value]) -> Value {
 pub fn focus_like_switcher(h: i64) -> bool {
     if h == 0 { return false; }
     let Some(hp) = helper_hwnd() else { return false };
-    unsafe { PostMessageW(Some(hp), WM_AT_FOCUS, WPARAM(h as usize), LPARAM(0)).is_ok() }
+    // ждём ответа: помощник говорит, вышло ли окно вперёд, — если нет, Bar пробует своим способом
+    let mut r = 0usize;
+    unsafe { SendMessageTimeoutW(hp, WM_AT_FOCUS, WPARAM(h as usize), LPARAM(1), SMTO_ABORTIFHUNG, 1500, Some(&mut r)).0 != 0 && r == 1 }
 }
-fn focus_window(h: i64) {
+/// Вывести окно вперёд; true — оно впереди. Сначала способ Alt+Tab (при отпускании Alt он срабатывает сразу).
+/// Если кнопки не держат (клик в доке), Windows этот способ запрещает — тогда «пустое» нажатие Alt даёт право
+/// на передний план, а дальше обычный вывод вперёд и вывод через очередь ввода окна, которое сейчас впереди.
+fn focus_window(h: i64) -> bool {
+    use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
     unsafe {
         let w = HWND(h as isize as *mut _);
+        if !IsWindow(Some(w)).as_bool() { return false; }
+        let done = || GetForegroundWindow() == w;
         if IsIconic(w).as_bool() { let _ = ShowWindow(w, SW_RESTORE); }
         SwitchToThisWindow(w, true);
-        if GetForegroundWindow() != w { let _ = SetForegroundWindow(w); }
+        if done() { return true; }
+        let _ = SetForegroundWindow(w);
+        if done() { return true; }
+        if !key_down(VK_MENU) { alt_tap(); }
+        let _ = SetForegroundWindow(w);
+        if done() { return true; }
+        let me = GetCurrentThreadId();
+        let fg_tid = GetWindowThreadProcessId(GetForegroundWindow(), None);
+        let to_tid = GetWindowThreadProcessId(w, None);
+        let a1 = fg_tid != 0 && fg_tid != me && AttachThreadInput(me, fg_tid, true).as_bool();
+        let a2 = to_tid != 0 && to_tid != me && to_tid != fg_tid && AttachThreadInput(me, to_tid, true).as_bool();
+        let _ = BringWindowToTop(w);
+        let _ = SetForegroundWindow(w);
+        if a1 { let _ = AttachThreadInput(me, fg_tid, false); }
+        if a2 { let _ = AttachThreadInput(me, to_tid, false); }
+        if done() { return true; }
+        std::thread::sleep(Duration::from_millis(60));
+        done()
     }
+}
+/// Alt с неназначенной клавишей 0x88 внутри: право на передний план без режима меню у активного окна
+fn alt_tap() {
+    let k = |vk: u16, up: bool| INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VIRTUAL_KEY(vk), wScan: 0, dwFlags: if up { KEYEVENTF_KEYUP } else { KEYBD_EVENT_FLAGS(0) }, time: 0, dwExtraInfo: 0 } } };
+    unsafe { let _ = SendInput(&[k(0x12, false), k(0x88, false), k(0x88, true), k(0x12, true)], std::mem::size_of::<INPUT>() as i32); }
 }
 
 // ---------- окно-приёмник в основном Bar: события от помощника ----------
@@ -465,7 +495,7 @@ fn note_elevated_foreground() {
 unsafe extern "system" fn helperproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match m {
         WM_AT_ALLOW => { ALLOW.store(wp.0 != 0, Ordering::Relaxed); LRESULT(0) }
-        WM_AT_FOCUS => { OPEN.store(false, Ordering::Relaxed); focus_window(wp.0 as i64); LRESULT(0) }
+        WM_AT_FOCUS => { if lp.0 == 0 { OPEN.store(false, Ordering::Relaxed); } LRESULT(focus_window(wp.0 as i64) as isize) }
         WM_AT_CLOSED => { OPEN.store(false, Ordering::Relaxed); LRESULT(0) }
         WM_AT_QUIT => { PostQuitMessage(0); LRESULT(0) }
         WM_AT_ALTQ => LRESULT(key_down(VK_MENU) as isize),
