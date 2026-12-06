@@ -279,6 +279,52 @@ pub fn start() {
         if n % 10 == 0 { act("hidetaskbar", "1"); } // на всякий случай (и вторые мониторы)
     } });
     std::thread::spawn(|| loop { std::thread::sleep(Duration::from_millis(60)); if with(|s| s.on) { cursor_tick(); } });
+    std::thread::spawn(|| loop { std::thread::sleep(Duration::from_secs(2)); topmost_check(); });
+}
+/// окно a видно на экране (не спрятано Windows, как меню «Пуск» в покое) и перекрывает окно b
+unsafe fn covers(a: HWND, b: HWND) -> bool {
+    use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
+    let mut cl = 0i32;
+    if DwmGetWindowAttribute(a, DWMWA_CLOAKED, &mut cl as *mut _ as *mut _, 4).is_ok() && cl != 0 { return false; }
+    if IsIconic(a).as_bool() { return false; }
+    let (mut ra, mut rb) = (Default::default(), Default::default());
+    if GetWindowRect(a, &mut ra).is_err() || GetWindowRect(b, &mut rb).is_err() { return false; }
+    let (ra, rb): (windows::Win32::Foundation::RECT, windows::Win32::Foundation::RECT) = (ra, rb);
+    ra.right - ra.left > 1 && ra.bottom - ra.top > 1 && ra.left < rb.right && rb.left < ra.right && ra.top < rb.bottom && rb.top < ra.bottom
+}
+/// Нотч и доки иногда оказываются под обычными окнами, хотя «поверх всех» у них стоит (так бывает после оверлеев игр,
+/// NVIDIA Overlay и т.п.): Windows опускает их в общий порядок окон, и развёрнутое окно их полностью закрывает —
+/// ни нотч, ни док не видны и не нажимаются. Раз в 2 с проверяем: если выше окна Bar есть видимое окно не «поверх всех» —
+/// поднимаем окно Bar обратно (без активации).
+fn topmost_check() {
+    // в игре ничего не трогаем: поднимать окна над игрой на весь экран может выбить её из полноэкранного режима
+    if !ctx::ready() || crate::game::active() { return; }
+    let mut hs: Vec<(isize, &str)> = with(|s| s.docks.iter().filter(|d| d.visible).map(|d| (d.hwnd, "док")).collect());
+    if let Ok(h) = ctx::sh().notch.win.hwnd() { hs.push((h.0 as isize, "нотч")); }
+    static LAST: Mutex<Option<Instant>> = Mutex::new(None);
+    for (h, what) in hs {
+        let w = HWND(h as *mut _);
+        unsafe {
+            if h == 0 || !IsWindowVisible(w).as_bool() { continue; }
+            let mut above = GetWindow(w, GW_HWNDPREV).unwrap_or_default();
+            let mut bad = None;
+            let mut n = 0;
+            while !above.is_invalid() && n < 500 {
+                n += 1;
+                let ex = GetWindowLongW(above, GWL_EXSTYLE) as u32;
+                if IsWindowVisible(above).as_bool() && ex & WS_EX_TOPMOST.0 == 0 && covers(above, w) { bad = Some(above); break; }
+                above = GetWindow(above, GW_HWNDPREV).unwrap_or_default();
+            }
+            let Some(b) = bad else { continue };
+            let _ = SetWindowPos(w, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            let mut l = LAST.lock().unwrap();
+            if l.map_or(true, |t| t.elapsed() > Duration::from_secs(60)) {
+                *l = Some(Instant::now());
+                let (_, pid) = bar_agent::win::pid_of(b);
+                ctx::log(&format!("{what} оказался под обычным окном ({}) — поднят обратно", bar_agent::win::exe_path(pid).rsplit(['\\', '/']).next().unwrap_or("?").to_string()));
+            }
+        }
+    }
 }
 // Разрешение или расположение мониторов поменялось (игра в полноэкранном режиме со своим разрешением, подключили монитор):
 // Windows сам сдвигает окна, чтобы они остались на экране, — без этой проверки док и нотч оставались там, куда их сдвинуло.
