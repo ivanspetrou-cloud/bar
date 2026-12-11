@@ -281,6 +281,26 @@ pub fn start() {
     std::thread::spawn(|| loop { std::thread::sleep(Duration::from_millis(60)); if with(|s| s.on) { cursor_tick(); } });
     std::thread::spawn(|| loop { std::thread::sleep(Duration::from_secs(2)); topmost_check(); });
 }
+/// Нотч свернули (Win+M, «свернуть все», игра или другая программа свернула окна) — Windows уносит его за экран
+/// (-32000, -32000), и нотч пропадает, хотя Bar работает. Разворачиваем без активации и ставим на место.
+fn notch_unminimize() {
+    let Ok(hw) = ctx::sh().notch.win.hwnd() else { return };
+    let w = HWND(hw.0 as *mut _);
+    unsafe {
+        if !IsWindowVisible(w).as_bool() { return; }
+        let mut r = windows::Win32::Foundation::RECT::default();
+        let off = GetWindowRect(w, &mut r).is_ok() && r.left <= -30000;
+        let iconic = IsIconic(w).as_bool();
+        if !iconic && !off { return; }
+        if iconic { let _ = ShowWindow(w, SW_SHOWNOACTIVATE); }
+    }
+    let n = &ctx::sh().notch;
+    let m = n.mode();
+    // в игровом режиме окно нотча ставит сам игровой режим — тут только разворачиваем
+    if m != "pill" && m != "full" { return; }
+    n.replace();
+    ctx::log("нотч был свёрнут — развёрнут обратно");
+}
 /// окно a видно на экране (не спрятано Windows, как меню «Пуск» в покое) и перекрывает окно b
 unsafe fn covers(a: HWND, b: HWND) -> bool {
     use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
@@ -297,8 +317,10 @@ unsafe fn covers(a: HWND, b: HWND) -> bool {
 /// ни нотч, ни док не видны и не нажимаются. Раз в 2 с проверяем: если выше окна Bar есть видимое окно не «поверх всех» —
 /// поднимаем окно Bar обратно (без активации).
 fn topmost_check() {
+    if !ctx::ready() { return; }
+    notch_unminimize();
     // в игре ничего не трогаем: поднимать окна над игрой на весь экран может выбить её из полноэкранного режима
-    if !ctx::ready() || crate::game::active() { return; }
+    if crate::game::active() { return; }
     let mut hs: Vec<(isize, &str)> = with(|s| s.docks.iter().filter(|d| d.visible).map(|d| (d.hwnd, "док")).collect());
     if let Ok(h) = ctx::sh().notch.win.hwnd() { hs.push((h.0 as isize, "нотч")); }
     static LAST: Mutex<Option<Instant>> = Mutex::new(None);
