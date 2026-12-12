@@ -17,7 +17,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::ctx;
 
-const LABEL: &str = "alttab";
+pub const LABEL: &str = "alttab";
 static OPEN: AtomicBool = AtomicBool::new(false);
 /// страница переключателя загрузилась и отвечает — только тогда перехватываем (иначе Alt+Tab Windows)
 static READY: AtomicBool = AtomicBool::new(false);
@@ -229,6 +229,30 @@ fn stuck_check(since: &mut Option<std::time::Instant>) {
     show(false);
 }
 
+/// сколько раз подряд страница не ответила на отпущенный Alt
+static UNANSWERED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// Загрузить страницу переключателя заново. Пока она не готова, Bar не перехватывает Alt+Tab — работает переключатель Windows.
+/// Не загрузилась (нет памяти) — пробуем снова, пока не получится
+pub fn reload_page() {
+    static BUSY: AtomicBool = AtomicBool::new(false);
+    READY.store(false, Ordering::Relaxed);
+    OPEN.store(false, Ordering::Relaxed);
+    UNANSWERED.store(0, Ordering::Relaxed);
+    if BUSY.swap(true, Ordering::Relaxed) { return; }
+    std::thread::spawn(|| {
+        if let Some(h) = helper_hwnd() { unsafe { let _ = PostMessageW(Some(h), WM_AT_CLOSED, WPARAM(0), LPARAM(0)); } }
+        show(false);
+        loop {
+            std::thread::sleep(Duration::from_millis(300));
+            crate::webview::reload(LABEL);
+            for _ in 0..100 { if READY.load(Ordering::Relaxed) { break; } std::thread::sleep(Duration::from_millis(100)); }
+            if READY.load(Ordering::Relaxed) { break; }
+        }
+        BUSY.store(false, Ordering::Relaxed);
+        ctx::log("Alt+Tab: страница переключателя снова работает");
+    });
+}
+
 fn worker(rx: std::sync::mpsc::Receiver<Ev>) {
     for e in rx {
         trail(format!("{e:?}"));
@@ -253,7 +277,13 @@ fn worker(rx: std::sync::mpsc::Receiver<Ev>) {
                 ctx::emit_to(LABEL, "at-commit", json!(matches!(e, Ev::Commit)));
                 // страховка: страница не ответила за 1,5 с — прячем переключатель сами
                 let seq = SEQ.fetch_add(1, Ordering::Relaxed) + 1;
-                std::thread::spawn(move || { std::thread::sleep(Duration::from_millis(1500)); if PICKED.load(Ordering::Relaxed) < seq && !OPEN.load(Ordering::Relaxed) { show(false); } });
+                std::thread::spawn(move || { std::thread::sleep(Duration::from_millis(1500)); if PICKED.load(Ordering::Relaxed) >= seq { return; }
+                    let n = UNANSWERED.fetch_add(1, Ordering::Relaxed) + 1;
+                    if OPEN.load(Ordering::Relaxed) { return; }
+                    show(false);
+                    // дважды подряд — страница не «задумалась», а не работает: без этого Alt+Tab не работал до перезапуска Bar
+                    if n >= 2 { ctx::log("Alt+Tab: страница переключателя не отвечает — загружаю заново"); reload_page(); }
+                });
             }
         }
     }
@@ -335,6 +365,7 @@ pub fn handle(ch: &str, a: &[Value]) -> Value {
         "at-ready" => { READY.store(true, Ordering::Relaxed); Value::Null }
         "at-pick" => {
             OPEN.store(false, Ordering::Relaxed);
+            UNANSWERED.store(0, Ordering::Relaxed);
             PICKED.store(SEQ.load(Ordering::Relaxed).max(PICKED.load(Ordering::Relaxed)), Ordering::Relaxed);
             // как Alt+Tab самой Windows — SwitchToThisWindow, без нажатий клавиш: «нажатый» Alt сбивал состояние Alt,
             // если его уже снова держали, и следующий Tab открывал Alt+Tab Windows

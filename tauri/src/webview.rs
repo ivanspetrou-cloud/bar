@@ -113,7 +113,51 @@ pub fn attach(w: &WebviewWindow) {
             crate::ctx::emit_to(&lab, "drop-paths", json!({ "id": id.parse::<u64>().unwrap_or(0), "paths": paths }));
             Ok(())
         })), &mut tok);
+        // процесс движка упал (обычно — Windows не дала памяти): причину в журнал, упавшую страницу — загрузить заново
+        let lab = label.clone();
+        let _ = core.add_ProcessFailed(&webview2_com::ProcessFailedEventHandler::create(Box::new(move |_, args| {
+            let Some(a) = args else { return Ok(()) };
+            let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
+            let _ = a.ProcessFailedKind(&mut kind);
+            page_failed(&lab, kind);
+            Ok(())
+        })), &mut tok);
     });
+}
+
+fn page_failed(label: &str, kind: COREWEBVIEW2_PROCESS_FAILED_KIND) {
+    if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE {
+        static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        if crate::guard::every(&LAST, 60_000) { crate::ctx::log(&format!("страница «{label}» не отвечает")); }
+        return;
+    }
+    if kind != COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED {
+        // вспомогательные процессы движок перезапускает сам; о них сообщают все окна сразу — пишем один раз
+        static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        if crate::guard::every(&LAST, 2_000) { crate::ctx::log(&format!("движок окон: упал процесс (вид {})", kind.0)); }
+        return;
+    }
+    crate::ctx::log(&format!("страница «{label}» упала — загружаю заново"));
+    if label == crate::alttab::LABEL { crate::alttab::reload_page(); return; }
+    // снимок экрана: мёртвое окно закрыло бы весь монитор — отменяем
+    if label == "overlay" { std::thread::spawn(|| crate::capture::done(serde_json::Value::Null)); return; }
+    // падает снова и снова (памяти всё ещё нет) — не чаще раза в 10 с
+    static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let wait = if crate::guard::every(&LAST, 10_000) { 500 } else { 10_000 };
+    let label = label.to_string();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(wait));
+        // новая страница начинает с закрытого состояния — вернуть в него и окно
+        if label == "main" { if crate::ctx::ready() { let n = &crate::ctx::sh().notch; if n.mode() == "full" { n.pill(); } } }
+        else { crate::taskbar::page_reset(&label); }
+        reload(&label);
+    });
+}
+/// загрузить страницу окна заново
+pub fn reload(label: &str) {
+    use tauri::Manager;
+    let Some(w) = crate::ctx::app().get_webview_window(label) else { return };
+    let _ = w.with_webview(|pw| unsafe { if let Ok(core) = pw.controller().CoreWebView2() { let _ = core.Reload(); } });
 }
 
 /// меньше памяти, пока окно свёрнуто / не нужно (WebView2 сам отдаёт системе кэши страницы)

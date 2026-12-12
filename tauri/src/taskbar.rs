@@ -161,6 +161,9 @@ fn create(m: &Monitor, all: &[Monitor], n: usize) -> Option<Dock> {
     Some(d)
 }
 
+/// страница дока загружается заново — её меню и превью закрыты
+pub fn page_reset(label: &str) { with(|s| if let Some(d) = s.docks.iter_mut().find(|d| d.label == label) { d.page = false; }); }
+
 // ---------- список окон ----------
 fn mon_of_rect(rect: &str, mons: &[Monitor]) -> String {
     let v: Vec<i32> = rect.split(',').map(|x| x.parse().unwrap_or(0)).collect();
