@@ -236,6 +236,7 @@ fn in_sta<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Option<T
 pub fn can_admin(a: &Value) -> bool {
     let exe = a["exe"].as_str().unwrap_or("").to_lowercase();
     if exe.ends_with("\\explorer.exe") { return false; } // Проводник сам сбрасывает права
+    if [".bat", ".cmd", ".msc"].iter().any(|x| exe.ends_with(x)) { return true; } // файлы из поиска
     if exe.ends_with(".exe") && !exe.contains("\\windowsapps\\") { return true; }
     let id = start_id(a);
     if id.is_empty() { return false; }

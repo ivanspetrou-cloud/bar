@@ -135,7 +135,7 @@ const LUCIDE = {
   ocr: 'ScanText', color: 'Pipette', qrscan: 'ScanQrCode', shot: 'Camera', qrmake: 'QrCode',
   timer: 'Hourglass', stopwatch: 'Timer', voice: 'Mic', notes: 'NotebookPen', clip: 'ClipboardList',
   shelf: 'Inbox', phone: 'Smartphone', calc: 'Calculator', text: 'Type', system: 'Activity', settings: 'Settings',
-  back: 'ChevronLeft', fwd: 'ChevronRight', pin: 'Pin', copy: 'Copy', play: 'Play', pause: 'Pause', playpause: 'Play',
+  back: 'ChevronLeft', fwd: 'ChevronRight', pin: 'Pin', admin: 'Shield', copy: 'Copy', play: 'Play', pause: 'Pause', playpause: 'Play',
   next: 'SkipForward', prev: 'SkipBack', volup: 'Volume2', voldown: 'Volume1', mute: 'VolumeX', folder: 'Folder',
   trash: 'Trash2', x: 'X', star: 'Star', link: 'ExternalLink', plus: 'Plus', flag: 'Flag', reset: 'RotateCcw',
   file: 'File', music: 'Music', mic: 'Mic', micoff: 'MicOff', ethernet: 'EthernetPort', offline: 'WifiOff',
@@ -2870,6 +2870,22 @@ async function srchCompute() {
   return groups;
 }
 
+// строка поиска как программа: приложение из списка или найденный на диске exe, bat, cmd, msc
+const srchApp = (r) => r && (r.app || (r.file && !r.file.isDir && /\.(exe|bat|cmd|msc)$/i.test(r.file.name) ? { id: 'exe:' + r.file.path, name: r.file.name, exe: r.file.path } : null));
+async function srchAdmin(r) {
+  const a = srchApp(r); if (!a) return;
+  if (await Apps.canAdmin(a)) Apps.openAdmin(a); else flash(`Windows не даёт запускать «${a.name}» от администратора`);
+}
+async function srchMenu(r) {
+  if (r.app) return Apps.menu(r.app);
+  if (!r.file) return;
+  const a = srchApp(r), admin = a && await Apps.canAdmin(a);
+  const pick = await bar.popupMenu([{ id: 'open', label: 'Открыть' }, ...(admin ? [{ id: 'admin', label: 'Запустить от имени администратора' }] : []), { id: 'dir', label: 'Показать в папке' }]);
+  if (pick === 'open') srchRun(r);
+  if (pick === 'admin') Apps.openAdmin(a);
+  if (pick === 'dir') srchRun(r, true);
+}
+
 function srchMark(title, q) {
   const n = sNorm(title), i = q ? n.indexOf(q) : -1;
   if (i < 0) return [document.createTextNode(title)];
@@ -2900,7 +2916,8 @@ async function srchRender() {
       else if (r.file) { ico.innerHTML = icon(r.file.isDir ? 'folder' : 'file'); srchFileIcon(r.file, ico); }
       else ico.innerHTML = icon(r.ic);
       const el = h('div', { class: 'item srch-row' + (r.big ? ' big' : ''), role: 'option',
-        onclick: (e) => srchRun(r, e.shiftKey || e.ctrlKey), onmousemove: (e) => {
+        onclick: (e) => (e.shiftKey && e.ctrlKey && srchApp(r) ? srchAdmin(r) : srchRun(r, e.shiftKey || e.ctrlKey)),
+        oncontextmenu: (e) => { e.preventDefault(); srchSelect(idx, false); srchMenu(r); }, onmousemove: (e) => {
           // перерисовка под неподвижным курсором тоже шлёт mousemove — реагируем только на настоящее движение
           const pt = e.screenX + ',' + e.screenY; if (pt === Srch.pt) return; Srch.pt = pt;
           if (Srch.sel !== idx) { Srch.moved = true; srchSelect(idx, false); }
@@ -2910,6 +2927,8 @@ async function srchRender() {
         h('span', { class: 'srch-go', html: icon('enter') }));
       r.el = el;
       list.append(el);
+      const a = srchApp(r);
+      if (a) Apps.canAdmin(a).then((ok) => { if (ok) el.querySelector('.srch-alt').before(h('button', { class: 'ib srch-alt', title: 'Запустить от имени администратора (Ctrl+Shift+Enter)', 'aria-label': 'Запустить от имени администратора', onclick: (e) => { e.stopPropagation(); Apps.openAdmin(a); } }, I('admin'))); });
     }
   }
   searchEl.replaceChildren(list, h('div', { class: 'srch-foot muted small' },
@@ -2970,6 +2989,7 @@ srchInput.addEventListener('focus', () => {
 srchInput.addEventListener('keydown', (e) => {
   if (e.key === 'ArrowDown') { e.preventDefault(); Srch.moved = true; srchSelect(Srch.sel + 1); }
   else if (e.key === 'ArrowUp') { e.preventDefault(); Srch.moved = true; srchSelect(Srch.sel - 1); }
+  else if (e.key === 'Enter' && e.ctrlKey && e.shiftKey && srchApp(Srch.items[Srch.sel])) { e.preventDefault(); srchAdmin(Srch.items[Srch.sel]); }
   else if (e.key === 'Enter') { e.preventDefault(); srchRun(Srch.items[Srch.sel], e.shiftKey || e.ctrlKey); }
   else if (e.key === 'Escape') { e.stopPropagation(); if (srchInput.value) srchClear(); else { srchInput.blur(); collapse(true); } }
 });
