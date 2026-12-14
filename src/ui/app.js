@@ -189,6 +189,8 @@ function shrinkWinSoon(ms = 600) {
 function expand(opts = {}) {
   if (Game.on) return;
   if (!winFull) { growWin().then(() => expand(opts)); return; }
+  // нотч спрятан, потому что мышь не двигали, а панель открывают клавишами или из дока — показать его, иначе она откроется невидимой
+  if (island.classList.contains('idle')) { island.classList.remove('idle'); hot.hidden = false; bar.idleWake(); }
   clearTimeout(leaveT); clearTimeout(enterT); clearTimeout(autoT);
   if (opts.auto) {
     // открыт программно (результат OCR и т.п.) — если мышь так и не пришла, свернуться
