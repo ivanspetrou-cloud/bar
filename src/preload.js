@@ -61,6 +61,7 @@ contextBridge.exposeInMainWorld('bar', {
   appsList: (force) => ipcRenderer.invoke('apps-list', force),
   appIcon: (a) => ipcRenderer.invoke('app-icon', a),
   appLaunch: (a) => ipcRenderer.invoke('app-launch', a),
+  appCanAdmin: (a) => ipcRenderer.invoke('app-can-admin', a),
   windows: () => ipcRenderer.invoke('windows'),
   layouts: () => ipcRenderer.invoke('layouts'),
   setLayout: (hkl) => ipcRenderer.invoke('set-layout', hkl),

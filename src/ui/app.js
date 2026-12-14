@@ -1821,11 +1821,16 @@ const Apps = {
     else { await bar.appLaunch(a); this.uses[a.id] = (this.uses[a.id] || 0) + 1; store.set('appUses', this.uses); flash(`Запускаю ${a.name}`); }
     collapse(true);
   },
+  // можно ли запустить от администратора; Windows задумалась — не держим меню, показываем пункт
+  canAdmin: (a) => Promise.race([bar.appCanAdmin(a).catch(() => false), new Promise((r) => setTimeout(r, 500, true))]),
+  // нотч закрываем после ответа: окно Bar должно быть впереди, пока Windows спрашивает разрешение
+  async openAdmin(a) { if (await bar.appLaunch({ ...a, admin: true })) { this.uses[a.id] = (this.uses[a.id] || 0) + 1; store.set('appUses', this.uses); collapse(true); } },
   async menu(a) {
-    const g = this.running(a);
+    const g = this.running(a), admin = await this.canAdmin(a);
     const pick = await bar.popupMenu([
       { id: 'open', label: g ? 'Перейти к окну' : 'Открыть' },
       { id: 'new', label: 'Открыть ещё одно окно', enabled: !!g },
+      ...(admin ? [{ id: 'admin', label: 'Запустить от имени администратора' }] : []),
       { id: 'min', label: 'Свернуть', enabled: !!g },
       { id: 'close', label: g && g.windows.length > 1 ? `Закрыть все окна (${g.windows.length})` : 'Закрыть', enabled: !!g },
       { sep: true },
@@ -1833,6 +1838,7 @@ const Apps = {
     ]);
     if (pick === 'open') this.open(a);
     if (pick === 'new') { bar.appLaunch(a); collapse(true); }
+    if (pick === 'admin') this.openAdmin(a);
     if (pick === 'min') g.windows.forEach((w) => bar.winMin(w.hwnd));
     if (pick === 'close') [...new Set(g.windows.map((w) => w.pid))].forEach((pid) => bar.winClose(pid));
     if (pick === 'pin') { this.isPinned(a) ? this.unpin(a) : this.pin(a); refreshDock(); }
@@ -1890,9 +1896,11 @@ function dockEl() {
       style: { animationDelay: `${60 + (list.length + i) * 15}ms` }, onclick: pin,
       oncontextmenu: async (e) => {
         e.preventDefault();
-        const pick = await bar.popupMenu([{ id: 'pin', label: 'Закрепить в нотче' }, { id: 'open', label: 'Открыть' }, { sep: true }, { id: 'hide', label: 'Не предлагать' }]);
+        const pick = await bar.popupMenu([{ id: 'pin', label: 'Закрепить в нотче' }, { id: 'open', label: 'Открыть' },
+          ...(await Apps.canAdmin(a) ? [{ id: 'admin', label: 'Запустить от имени администратора' }] : []), { sep: true }, { id: 'hide', label: 'Не предлагать' }]);
         if (pick === 'pin') pin();
         if (pick === 'open') Apps.open(a);
+        if (pick === 'admin') Apps.openAdmin(a);
         if (pick === 'hide') { Apps.hide.push(a.id); store.set('dockHide', Apps.hide); refreshDock(true); }
       },
     }, img, h('span', { class: 'sug-plus', html: icon('plus') }));

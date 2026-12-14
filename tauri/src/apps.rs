@@ -148,6 +148,14 @@ fn lnk_info(lnk: &str) -> (String, String) {
     }).join().unwrap_or_default()
 }
 
+/// id «Пуска» для exe программы из Магазина: …\WindowsApps\Имя_версия_x64__хеш\… → пакет «Имя_хеш»
+pub fn store_id(exe: &str) -> Option<String> {
+    let l = exe.to_lowercase();
+    let dir = l.split(r"\windowsapps\").nth(1)?.split('\\').next()?.to_string();
+    let fam = format!("{}_{}", dir.split('_').next()?, dir.rsplit("__").next()?);
+    list(false).iter().find(|a| a["uwp"].as_str().map_or(false, |u| u.to_lowercase() == fam)).and_then(|a| a["id"].as_str().map(String::from))
+}
+
 pub fn list(force: bool) -> Vec<Value> {
     if let Some(v) = with(|s| s.apps.as_ref().filter(|(t, _)| !force && t.elapsed() < Duration::from_secs(600)).map(|x| x.1.clone())) { return v; }
     let sh = ctx::sh();

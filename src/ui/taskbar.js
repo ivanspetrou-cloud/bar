@@ -298,13 +298,17 @@ async function onClick(it) {
   } else bar.winFocus(it.wins[0].hwnd);
   setTimeout(() => bar.tbRefresh(), 250);
 }
+// можно ли запустить от администратора; Windows задумалась — не держим меню, показываем пункт
+const canAdmin = (a) => Promise.race([bar.appCanAdmin(a).catch(() => false), new Promise((r) => setTimeout(r, 500, true))]);
 async function onMenu(it) {
   menuOpen = true;
+  const admin = await canAdmin(it.app);
   const items = [];
   const all = [...it.wins, ...it.away];
   all.slice(0, 10).forEach((w, i) => items.push({ id: 'w' + i, label: (w.title || it.app.name).slice(0, 60) + (here(w) ? '' : '  ·  другой монитор'), checked: w.active }));
   if (all.length) items.push({ sep: true });
   items.push({ id: 'new', label: it.wins.length ? 'Новое окно' : 'Открыть' });
+  if (admin) items.push({ id: 'admin', label: 'Запустить от имени администратора' });
   items.push({ id: 'pin', label: it.pinned ? 'Открепить' : 'Закрепить' });
   if (all.length) items.push({ sep: true }, { id: 'close', label: all.length > 1 ? `Закрыть все окна (${all.length})` : 'Закрыть окно' });
   const pick = await bar.popupMenu(items);
@@ -312,6 +316,7 @@ async function onMenu(it) {
   if (!pick) return;
   if (pick[0] === 'w' && pick !== 'new') bar.winFocus(all[+pick.slice(1)].hwnd);
   if (pick === 'new') { bar.appLaunch(it.app); bounce(it.key); }
+  if (pick === 'admin') bar.appLaunch({ ...it.app, admin: true }).then((ok) => { if (ok) bounce(it.key); }); // отказались в окне Windows — не прыгаем
   if (pick === 'close') [...new Set(all.map((w) => w.pid))].forEach((pid) => bar.winClose(pid));
   if (pick === 'pin') {
     pins = store.get('dock', []) || [];

@@ -207,12 +207,87 @@ pub fn voice_file(path: &str, range: Option<&str>) -> tauri::http::Response<Vec<
 }
 
 // ---------- запуск программ, места Windows, питание ----------
-pub fn app_launch(a: &Value) -> Value {
+pub fn app_launch(owner: &str, a: &Value) -> Value {
+    if a["admin"] == true { return json!(launch_admin(owner, a)); }
     bar_agent::win::allow_foreground(); // запущенная программа откроется впереди, а не позади (см. win.rs)
     let id = a["id"].as_str().unwrap_or("");
     if !id.is_empty() && !id.starts_with("exe:") { explorer(&format!("shell:AppsFolder\\{}", id)); }
     else if let Some(e) = a["exe"].as_str().filter(|e| !e.is_empty()) { open_path(e); }
     json!(true)
+}
+/// id программы в «Пуске» (AppsFolder). У открытой программы из Магазина известен только exe, а запускать его
+/// напрямую из WindowsApps Windows не даёт — берём её id из списка приложений
+fn start_id(a: &Value) -> String {
+    let id = a["id"].as_str().unwrap_or("");
+    if !id.is_empty() && !id.starts_with("exe:") { return id.to_string(); }
+    crate::apps::store_id(a["exe"].as_str().unwrap_or("")).unwrap_or_default()
+}
+/// выполнить в отдельном потоке с COM: команды оболочки этого требуют
+fn in_sta<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    std::thread::spawn(move || unsafe {
+        let ok = CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok();
+        let r = f();
+        if ok { CoUninitialize(); }
+        r
+    }).join().ok()
+}
+/// Можно ли запустить от имени администратора. Обычную программу — да; для остального (Магазин, ярлыки игр и
+/// документов) спрашиваем у Windows, есть ли такая команда в её собственном меню: у Калькулятора, например, нет
+pub fn can_admin(a: &Value) -> bool {
+    let exe = a["exe"].as_str().unwrap_or("").to_lowercase();
+    if exe.ends_with("\\explorer.exe") { return false; } // Проводник сам сбрасывает права
+    if exe.ends_with(".exe") && !exe.contains("\\windowsapps\\") { return true; }
+    let id = start_id(a);
+    if id.is_empty() { return false; }
+    in_sta(move || unsafe {
+        let item: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(format!("shell:AppsFolder\\{id}")), None).ok()?;
+        let cm: IContextMenu = item.BindToHandler(None, &BHID_SFUIObject).ok()?;
+        let m = CreatePopupMenu().ok()?;
+        let mut found = false;
+        if cm.QueryContextMenu(m, 0, 1, 0x7fff, CMF_NORMAL).is_ok() {
+            for i in 0..GetMenuItemCount(Some(m)) {
+                let n = GetMenuItemID(m, i);
+                if n == 0 || n == u32::MAX { continue; }
+                let mut b = [0u16; 64];
+                if cm.GetCommandString((n - 1) as usize, GCS_VERBW, None, windows::core::PSTR(b.as_mut_ptr() as *mut u8), 63).is_err() { continue; }
+                let k = b.iter().position(|&c| c == 0).unwrap_or(0);
+                if String::from_utf16_lossy(&b[..k]).eq_ignore_ascii_case("runas") { found = true; break; }
+            }
+        }
+        let _ = DestroyMenu(m);
+        Some(found)
+    }).flatten().unwrap_or(false)
+}
+/// Запуск от имени администратора: Windows сама спрашивает разрешение. false — отказались или не вышло.
+/// Владелец — окно Bar, и оно впереди: иначе запрос Windows открылся бы свёрнутым в панель задач, а она может быть скрыта
+fn launch_admin(owner: &str, a: &Value) -> bool {
+    let h = hwnd_of(owner).0 as isize;
+    let s = |k: &str| a[k].as_str().unwrap_or("").to_string();
+    let (lnk, exe, id) = (s("lnk"), s("exe"), start_id(a));
+    let name = if exe.is_empty() { id.clone() } else { Path::new(&exe).file_name().map(|x| x.to_string_lossy().to_string()).unwrap_or_default() };
+    let r = in_sta(move || unsafe {
+        let h = HWND(h as *mut _);
+        let _ = SetForegroundWindow(h);
+        let verb = HSTRING::from("runas");
+        let mut i = SHELLEXECUTEINFOW { cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32, fMask: SEE_MASK_NOASYNC, hwnd: h, lpVerb: PCWSTR(verb.as_ptr()), nShow: SW_SHOWNORMAL.0, ..Default::default() };
+        // ярлык «Пуска» (в нём параметры запуска и рабочая папка) → программа по id → сам exe
+        let mut pidl = std::ptr::null_mut();
+        let (file, dir);
+        if !lnk.is_empty() && Path::new(&lnk).exists() { file = HSTRING::from(&lnk); i.lpFile = PCWSTR(file.as_ptr()); }
+        else if !id.is_empty() && SHParseDisplayName(&HSTRING::from(format!("shell:AppsFolder\\{id}")), None, &mut pidl, 0, None).is_ok() { i.fMask |= SEE_MASK_INVOKEIDLIST; i.lpIDList = pidl as *mut _; }
+        else {
+            file = HSTRING::from(&exe); dir = HSTRING::from(Path::new(&exe).parent().unwrap_or(Path::new("")));
+            i.lpFile = PCWSTR(file.as_ptr()); i.lpDirectory = PCWSTR(dir.as_ptr());
+        }
+        let r = ShellExecuteExW(&mut i);
+        if !pidl.is_null() { CoTaskMemFree(Some(pidl as *const _)); }
+        r
+    });
+    match r {
+        Some(Ok(())) => true,
+        Some(Err(e)) => { ctx::log(&format!("запуск от администратора: {name} — {}", if e.code().0 as u32 == 0x8007_04C7 { "в окне Windows отказались".to_string() } else { e.to_string() })); false }
+        None => false,
+    }
 }
 pub fn place(x: &Value) {
     match x["place"].as_str().unwrap_or("") {

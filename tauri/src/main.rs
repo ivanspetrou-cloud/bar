@@ -121,7 +121,8 @@ fn handle(app: &AppHandle, label: &str, ch: &str, a: &[Value]) -> Value {
         "apps-list" => json!(apps::list(arg(a, 0).as_bool().unwrap_or(false))),
         "app-usage" => apps::usage(),
         "app-icon" => apps::icon(&arg(a, 0)),
-        "app-launch" => shell::app_launch(&arg(a, 0)),
+        "app-launch" => shell::app_launch(label, &arg(a, 0)),
+        "app-can-admin" => json!(shell::can_admin(&arg(a, 0))),
         "windows" => apps::windows(),
         "layouts" => json!(list(sh.fast.call("layouts", "").unwrap_or(Value::Null)).iter().map(|r| {
             let p: Vec<&str> = r.split('|').collect();
