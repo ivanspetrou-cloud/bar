@@ -22,6 +22,7 @@ mod shell;
 mod taskbar;
 mod tray;
 mod trayhost;
+mod revive;
 mod updater;
 mod webview;
 mod worker;
@@ -176,6 +177,7 @@ fn handle(app: &AppHandle, label: &str, ch: &str, a: &[Value]) -> Value {
 }
 
 pub fn quit(app: &AppHandle) {
+    revive::EXITING.store(true, std::sync::atomic::Ordering::Relaxed);
     // вернуть панель задач Windows и освободить место у края, сохранить наблюдения — и выйти
     taskbar::stop();
     apps::stop();
@@ -208,6 +210,7 @@ fn main() {
     // при входе в Windows задача Планировщика может запустить Bar раньше панели задач — подождать её (до 60 с):
     // Bar прячет панель задач, держит свой значок трея и ищет окна проводника
     if auto { for _ in 0..240 { if bar_agent::win::explorer_tray() != 0 { break; } std::thread::sleep(std::time::Duration::from_millis(250)); } }
+    revive::wait_previous(); // перезапуск после зависшего движка окон: старая копия ещё закрывается
     wait_old_webview();
     // данные Bar и окно нотча: настройки нужны раньше окна (оно спрашивает монитор)
     let settings = settings::Settings::load();
@@ -255,6 +258,7 @@ fn main() {
             ctx::log(&format!("Bar {} запущен", h.package_info().version));
             alttab::start(&h);
             guard::start();
+            revive::start();
             updater::start();
             // события окон Windows: таскбар (список окон) и нотч (развёрнутое окно → полоска)
             std::thread::spawn(|| {

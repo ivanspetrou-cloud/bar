@@ -131,6 +131,8 @@ fn page_failed(label: &str, kind: COREWEBVIEW2_PROCESS_FAILED_KIND) {
         if crate::guard::every(&LAST, 60_000) { crate::ctx::log(&format!("страница «{label}» не отвечает")); }
         return;
     }
+    // главный процесс движка закрылся — без него все окна Bar пустые: перезапустить Bar
+    if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED { crate::ctx::log("движок окон закрылся"); crate::revive::engine_exited(); return; }
     if kind != COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED {
         // вспомогательные процессы движок перезапускает сам; о них сообщают все окна сразу — пишем один раз
         static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);

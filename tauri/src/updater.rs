@@ -92,7 +92,7 @@ fn install() {
     crate::alttab::quit_helper();
     // тихая установка; установщик сам закроет Bar, если тот ещё работает, и запустит новую версию
     match std::process::Command::new(&f).args(["/S", "--updated", "--force-run"]).spawn() {
-        Ok(_) => { log("installer started"); std::thread::sleep(Duration::from_millis(400)); ctx::app().exit(0); }
+        Ok(_) => { crate::revive::EXITING.store(true, std::sync::atomic::Ordering::Relaxed); log("installer started"); std::thread::sleep(Duration::from_millis(400)); ctx::app().exit(0); }
         Err(e) => { log(&format!("installer start error {e}")); set(json!({ "state": "error", "error": "Установка не запустилась — скачайте установщик с GitHub", "manual": true })); }
     }
 }
